@@ -8,7 +8,7 @@
  * render the same chrome disabled. Restrained styling — a calm frosted bar.
  */
 
-import { Mic, MicOff, PhoneOff } from "lucide-react";
+import { Code2, Hourglass, Mic, MicOff, PhoneOff } from "lucide-react";
 import { cn } from "@/lib/cn";
 
 export interface ControlBarProps {
@@ -20,6 +20,16 @@ export interface ControlBarProps {
   disabled?: boolean;
   /** True while the end action is in flight. */
   ending?: boolean;
+  /** Show/hide the code panel. Absent = no code toggle (e.g. the coach). */
+  onToggleCode?: () => void;
+  codeOpen?: boolean;
+  /**
+   * Hold the floor for a few seconds. Discoverable and unambiguous, and it
+   * works even when STT mishears the candidate's spoken "let me think".
+   */
+  onThinking?: () => void;
+  /** True while a thinking hold is active. */
+  thinking?: boolean;
   className?: string;
 }
 
@@ -29,6 +39,10 @@ export function ControlBar({
   onEnd,
   disabled = false,
   ending = false,
+  onToggleCode,
+  codeOpen = false,
+  onThinking,
+  thinking = false,
   className,
 }: ControlBarProps) {
   return (
@@ -63,6 +77,50 @@ export function ControlBar({
           <MicOff className="h-[18px] w-[18px]" aria-hidden />
         )}
       </button>
+
+      {onToggleCode ? (
+        <button
+          type="button"
+          onClick={onToggleCode}
+          disabled={disabled}
+          aria-pressed={codeOpen}
+          aria-label={codeOpen ? "Hide code editor" : "Show code editor"}
+          title={codeOpen ? "Hide code editor" : "Show code editor"}
+          className={cn(
+            "inline-flex h-10 w-10 items-center justify-center rounded-full",
+            "transition-colors duration-150",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper",
+            "disabled:opacity-40 disabled:pointer-events-none",
+            codeOpen
+              ? "bg-accent-soft text-accent"
+              : "text-ink-soft hover:bg-accent-soft hover:text-ink",
+          )}
+        >
+          <Code2 className="h-[18px] w-[18px]" aria-hidden />
+        </button>
+      ) : null}
+
+      {onThinking ? (
+        <button
+          type="button"
+          onClick={onThinking}
+          disabled={disabled || thinking}
+          aria-label="I am still thinking"
+          title="Hold the floor while you think"
+          className={cn(
+            "inline-flex h-10 items-center gap-2 rounded-full px-3.5",
+            "text-[13px] transition-colors duration-150",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-paper",
+            "disabled:pointer-events-none",
+            thinking
+              ? "bg-accent-soft text-accent"
+              : "text-ink-soft hover:bg-accent-soft hover:text-ink",
+          )}
+        >
+          <Hourglass className="h-4 w-4" aria-hidden />
+          {thinking ? "Thinking…" : "Thinking"}
+        </button>
+      ) : null}
 
       <button
         type="button"

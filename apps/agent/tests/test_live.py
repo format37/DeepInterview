@@ -414,3 +414,83 @@ def test_reconstruct_answers_never_recovers_wrap_phase_speech() -> None:
 
     assert state.reconstruct_answers(ud) == 0
     assert ud.ctx.answers == []
+
+
+# --- round handoffs move the cursor, not just the persona --------------------
+# Regression: a real session (sess_4fc7d61...) got stuck re-asking the INTRO
+# question forever after the candidate asked to start coding. start_coding_round
+# swapped the persona but left cursor=0, so the coding persona's on_enter read
+# current_question() -- still the intro -- and asked it again, every turn.
+
+
+def _userdata_all_sections() -> InterviewUserdata:
+    """Plan shaped like a real one: intro, behavioral, technical, coding, wrap."""
+    ctx = _build_context()
+    first = ctx.plan.questions[0]
+    for qid, section in (
+        ("q_behavioral", "behavioral"),
+        ("q_technical", "technical"),
+        ("q_coding", "coding"),
+        ("q_wrap", "wrap"),
+    ):
+        ctx.plan.questions.append(
+            first.model_copy(update={"id": qid, "section": section})
+        )
+    return InterviewUserdata(ctx=ctx, session_id=ctx.session_id)
+
+
+def test_jump_to_section_moves_the_cursor_to_coding() -> None:
+    ud = _userdata_all_sections()
+    assert ud.ctx.cursor == 0
+    assert state.current_section(ud) == "intro"
+
+    q = state.jump_to_section(ud, "coding")
+
+    assert q is not None
+    assert q.id == "q_coding"
+    assert state.current_section(ud) == "coding"
+
+
+def test_jump_to_section_can_go_back_to_a_passed_round() -> None:
+    """Only when nothing matches ahead — a forward handoff must never rewind."""
+    ud = _userdata_all_sections()
+    ud.ctx.cursor = len(ud.ctx.plan.questions) - 1  # at wrap
+
+    q = state.jump_to_section(ud, "behavioral")
+
+    assert q is not None
+    assert q.id == "q_behavioral"
+
+
+def test_jump_to_section_prefers_a_later_match_over_an_earlier_one() -> None:
+    ud = _userdata_all_sections()
+    first = ud.ctx.plan.questions[0]
+    ud.ctx.plan.questions.append(
+        first.model_copy(update={"id": "q_coding_2", "section": "coding"})
+    )
+    ud.ctx.cursor = [q.section for q in ud.ctx.plan.questions].index("coding") + 1
+
+    q = state.jump_to_section(ud, "coding")
+
+    assert q is not None
+    assert q.id == "q_coding_2", "must not rewind when a later match exists"
+
+
+def test_jump_to_a_missing_section_leaves_the_cursor_alone() -> None:
+    """A plan with no coding question must not derail the interview."""
+    ud = _userdata_two_sections()  # intro + behavioral only
+    before = ud.ctx.cursor
+
+    assert state.jump_to_section(ud, "coding") is None
+    assert ud.ctx.cursor == before
+
+
+def test_jump_to_section_is_idempotent() -> None:
+    ud = _userdata_all_sections()
+    first = state.jump_to_section(ud, "coding")
+    cursor_after_first = ud.ctx.cursor
+    second = state.jump_to_section(ud, "coding")
+
+    assert first is not None and second is not None
+    assert first.id == second.id == "q_coding"
+    assert ud.ctx.cursor == cursor_after_first

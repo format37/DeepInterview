@@ -44,3 +44,6 @@ supabase/.temp/
 # Avatar media is never committed (docs/AVATARS.md): local-dev drop-in only;
 # accepted packs are published as GitHub Release artifacts + CDN.
 apps/web/public/avatars/
+
+# Local practice-session archive (personal interview data).
+sessions/

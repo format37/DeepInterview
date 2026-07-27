@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "role": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "question_id": {
+      "default": "",
+      "type": "string"
+    },
+    "kind": {
+      "default": "speech",
+      "type": "string",
+      "enum": [
+        "speech",
+        "code",
+        "run_output"
+      ]
+    },
+    "language": {
+      "default": null,
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "role",
+    "text"
+  ]
+}

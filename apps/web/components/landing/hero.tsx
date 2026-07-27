@@ -21,8 +21,9 @@ export function Hero() {
           </h1>
           <p className="mb-7 max-w-[520px] text-lg text-ink-soft">
             DeepInterview reads your CV and the job description, researches the
-            company, and runs a real voice mock interview — then shows you
-            exactly what to fix. English-first, available in 10+ languages.
+            company, and runs a real voice mock interview — with a live coding
+            round you actually type in — then shows you exactly what to fix.
+            English-first, available in 10+ languages.
           </p>
           <div className="flex flex-wrap items-center gap-3">
             <Link href="/setup" className={buttonClasses()}>

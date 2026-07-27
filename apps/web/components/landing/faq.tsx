@@ -13,6 +13,14 @@ const ITEMS = [
     a: "Yes. The core is open source under Apache 2.0 — self-host it with your own model keys and own your data end to end. Add a language pack or new interviewer persona and contribute it back.",
   },
   {
+    q: "Can I practise a live coding round?",
+    a: "Yes. A code editor opens beside the interviewer — automatically when the coding round starts, or whenever you press the code button. What you write is shared as you pause, so the interviewer asks about your actual solution rather than a description of it. Your final code and a coding score appear in the report; if you never write anything, no coding score is invented.",
+  },
+  {
+    q: "Does the interviewer talk over me while I'm thinking?",
+    a: "Not unless you want it to. A thinking-pace setting decides how long it waits after you sound finished — snappy for conversational practice, balanced by default, or deep for technical work. The coding round always allows the longer pause, and there's an “I'm still thinking” button that holds the floor outright.",
+  },
+  {
     q: "What are the avatars?",
     a: "Original, IP-safe video personas — an anime mentor, a hero-mode coach, a professional recruiter — that react to the conversation. They're pre-rendered, so they stay smooth on any device.",
   },

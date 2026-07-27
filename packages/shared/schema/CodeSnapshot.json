@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "language": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string"
+    },
+    "at_sec": {
+      "default": 0,
+      "type": "number"
+    },
+    "question_id": {
+      "default": "",
+      "type": "string"
+    }
+  },
+  "required": [
+    "language",
+    "code"
+  ]
+}

@@ -5,10 +5,14 @@
  * entry with the pre-rendered Veo 3.1 loop URLs (`idle_url` + `speaking_url`)
  * consumed by `<AvatarStage>`.
  *
- * The paths below are PLACEHOLDERS — no real assets exist yet, so every URL
- * 404s. That is intentional: `<AvatarStage>` renders a tasteful fallback stage
- * until `scripts/veo/render.mjs` produces real MP4s and the printed R2 URLs are
- * pasted in here (see `scripts/veo/README.md`).
+ * Asset URLs are ABSENT until an avatar pack is accepted and installed
+ * (`deepinterview avatars pull`, see docs/AVATARS.md). With them absent,
+ * `<AvatarStage>` renders its gradient stage and issues ZERO network requests.
+ *
+ * They used to hold placeholder paths, which meant every mount fetched three
+ * files that do not exist; Next serves 404s as no-store HTML, so the requests
+ * repeated on every remount and flooded the console. "No URL" is the correct
+ * signal for "no pack" — the same signal a real pack flips by filling these in.
  *
  * Pure data — no `server-only`, no env reads — safe to import from any server
  * or client component.
@@ -24,12 +28,16 @@ export interface Persona {
   name: string;
   /** One-line interviewer style/tone, surfaced under the name. */
   style: string;
-  /** Poster image path — first frame of the idle loop (placeholder). */
-  poster_url: string;
-  /** Idle / listening / thinking loop (subtle breathing, blink). Placeholder. */
-  idle_url: string;
-  /** Speaking loop (talking mouth, nods, gestures). Placeholder. */
-  speaking_url: string;
+  /** Poster image — first frame of the idle loop. Absent until a pack is
+   * accepted and installed (see docs/AVATARS.md); the stage then renders its
+   * gradient fallback and issues no requests. */
+  poster_url?: string;
+  /** Idle / listening / thinking loop (subtle breathing, blink). Absent until
+   * a pack is installed. */
+  idle_url?: string;
+  /** Speaking loop (talking mouth, nods, gestures). Absent until a pack is
+   * installed. */
+  speaking_url?: string;
   /** Optional contribution credit, e.g. "rendered by @user with Sora 2".
    * Shown in the avatar gallery / release notes (see docs/AVATARS.md). */
   credit?: string;
@@ -40,33 +48,21 @@ export const PERSONAS: Persona[] = [
     id: "anime",
     name: "Mika",
     style: "Bright, encouraging anime mentor who keeps the energy up.",
-    poster_url: "/avatars/anime.jpg",
-    idle_url: "/avatars/anime-idle.mp4",
-    speaking_url: "/avatars/anime-speaking.mp4",
   },
   {
     id: "superhero",
     name: "Vanguard",
     style: "Bold superhero coach who pushes you to your best answer.",
-    poster_url: "/avatars/superhero.jpg",
-    idle_url: "/avatars/superhero-idle.mp4",
-    speaking_url: "/avatars/superhero-speaking.mp4",
   },
   {
     id: "recruiter",
     name: "Dana",
     style: "Calm, professional recruiter — true-to-life screening tone.",
-    poster_url: "/avatars/recruiter.jpg",
-    idle_url: "/avatars/recruiter-idle.mp4",
-    speaking_url: "/avatars/recruiter-speaking.mp4",
   },
   {
     id: "professor",
     name: "Dr. Chen",
     style: "Calm, thoughtful academic who probes deeply and values precision.",
-    poster_url: "/avatars/professor.jpg",
-    idle_url: "/avatars/professor-idle.mp4",
-    speaking_url: "/avatars/professor-speaking.mp4",
   },
 ];
 

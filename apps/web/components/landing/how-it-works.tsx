@@ -11,7 +11,7 @@ const STEPS = [
   {
     num: "02 — INTERVIEW",
     title: "Talk to your interviewer",
-    body: "An adaptive voice interview with follow-ups, interruptions, and behavioral, technical and coding rounds — in the language you choose.",
+    body: "An adaptive voice interview with follow-ups, interruptions, and behavioral, technical and coding rounds — write code in a panel the interviewer can see, and set how long it waits while you think.",
   },
   {
     num: "03 — IMPROVE",

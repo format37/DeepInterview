@@ -5,6 +5,7 @@ export * from "./company";
 export * from "./gap";
 export * from "./question";
 export * from "./answer";
+export * from "./transcript";
 export * from "./score";
 export * from "./coach";
 export * from "./interview-context";

@@ -54,6 +54,21 @@ export const en = {
     companyHint: "We research the company to ground the interview.",
     languageLabel: "Interview language",
     languageMixed: "Allow mixing with English",
+    roundsLabel: "Rounds",
+    roundsHint:
+      "Which parts of the interview to run. Turn some off to drill just one — a coding-only session, for example.",
+    roundsEmpty: "Pick at least one round to practise.",
+    roundsFocused:
+      "Focused drill — the whole session will be this one round, with several questions in it.",
+    pacingLabel: "Thinking pace",
+    pacingHint:
+      "How long the interviewer waits after you sound finished. A technical answer usually needs a few seconds of silence to think.",
+    pacingSnappy: "Snappy",
+    pacingSnappyHint: "Replies immediately. Best for behavioural practice.",
+    pacingBalanced: "Balanced",
+    pacingBalancedHint: "Waits ~3s. A good default for most interviews.",
+    pacingDeep: "Deep",
+    pacingDeepHint: "Waits ~6s. Best for technical and coding rounds.",
     personaLabel: "Interviewer",
     personaHint: "Pick the avatar who'll run your interview.",
     deviceLabel: "Microphone check",

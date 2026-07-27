@@ -163,6 +163,7 @@ export const SAMPLE_INTERVIEW_CONTEXT: InterviewContext = {
       primary: "en",
       mixed: true,
     },
+    pacing_profile: "balanced",
   },
   cursor: 1,
   answers: [
@@ -223,4 +224,5 @@ export const SAMPLE_INTERVIEW_CONTEXT: InterviewContext = {
     summary:
       "Strong technical candidate; main growth area is demonstrating staff-level organizational leadership.",
   },
+  code_snapshots: [],
 };

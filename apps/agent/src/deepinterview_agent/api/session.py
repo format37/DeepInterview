@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.deps import build_deps
+from ..core.persistence.archive import write_session_archive
 from ..shared_models import InterviewContext
 from .auth import require_internal_secret
 from .views import SessionView
@@ -75,4 +76,9 @@ async def post_live_result(session_id: str, req: LiveResultRequest) -> dict:
     await deps.repo.save_context(session_id, req.context)
     if req.status in _ALLOWED_LIVE_STATUSES:
         await deps.repo.update_status(session_id, req.status)
+    # Checkpoint to disk on every write-back, so an interrupted interview still
+    # leaves a readable record. Rewritten in full after scoring.
+    write_session_archive(
+        deps.settings, req.context, req.transcript, req.status or view.status
+    )
     return {"ok": True}

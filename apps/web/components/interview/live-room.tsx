@@ -36,12 +36,14 @@ import {
   StartAudio,
   useConnectionState,
   useLocalParticipant,
+  useRoomContext,
   useTranscriptions,
 } from "@livekit/components-react";
 import {
   ConnectionState,
   DisconnectReason,
   MediaDeviceFailure,
+  RoomEvent,
 } from "livekit-client";
 import "@livekit/components-styles";
 
@@ -55,10 +57,37 @@ import {
 import { ControlBar } from "@/components/interview/control-bar";
 import { SessionTimer } from "@/components/interview/session-timer";
 import { TextFallback } from "@/components/interview/text-fallback";
+import { CodePanel } from "@/components/interview/code-panel";
+import { useAgentCodePush } from "@/components/interview/use-agent-code-push";
+import { DEFAULT_CODE_LANGUAGE, type CodeLanguage } from "@/lib/code-language";
 
 // The text-stream topic livekit-agents' RoomIO registers its chat handler on
 // (TOPIC_CHAT in the Python SDK). Typed answers MUST go here to reach the agent.
 const AGENT_CHAT_TOPIC = "lk.chat";
+
+// The worker publishes the current interview section as a participant attribute
+// (see _section_change_handler in the agent's worker.py). It is the only signal
+// the browser gets about the round; the manual toggle in <ControlBar> covers the
+// case where the Director never hands off.
+const SECTION_ATTRIBUTE = "di.section";
+
+// Bare marker the agent's text-input hook recognises as "hold the floor".
+const THINKING_SIGNAL = "[THINKING]";
+
+// Matches THINKING_HOLD_SEC in the agent's live/pacing.py.
+const THINKING_HOLD_MS = 20_000;
+
+/** Wire form the agent parses in live/codepanel.py. */
+function formatCodeMessage(
+  code: string,
+  language: CodeLanguage,
+  elapsedSec: number,
+  shared: boolean,
+): string {
+  const mm = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
+  const ss = String(Math.floor(elapsedSec % 60)).padStart(2, "0");
+  return `[CODE ${language} @ ${mm}:${ss}${shared ? " shared" : ""}]\n${code}`;
+}
 
 const SAMPLE_TURNS: Turn[] = [
   {
@@ -84,6 +113,10 @@ export interface LiveRoomProps {
   /** Null when LiveKit is unconfigured → preview (not-connected) mode. */
   token: string | null;
   url: string | null;
+  /** Editor language guessed from the JD; falls back to python. */
+  codeLanguage?: CodeLanguage;
+  /** True only when RUN_CODE_PROVIDER is set — otherwise no Run button exists. */
+  runEnabled?: boolean;
 }
 
 /**
@@ -147,6 +180,7 @@ function Scaffold({
   controls,
   textFallback,
   notice,
+  codePanel,
 }: {
   persona: Persona;
   stage: React.ReactNode;
@@ -155,6 +189,8 @@ function Scaffold({
   controls: React.ReactNode;
   textFallback: React.ReactNode;
   notice?: React.ReactNode;
+  /** The live coding surface. Absent (or closed) keeps the original layout. */
+  codePanel?: React.ReactNode;
 }) {
   return (
     <main className="relative min-h-screen overflow-hidden bg-paper">
@@ -168,7 +204,14 @@ function Scaffold({
         }}
       />
 
-      <div className="relative mx-auto flex min-h-screen w-full max-w-5xl flex-col px-6 py-8">
+      <div
+        className={cn(
+          "relative mx-auto flex min-h-screen w-full flex-col px-6 py-8",
+          // The code panel needs a third column; widen only then so a
+          // voice-only interview keeps its calm, centered proportions.
+          codePanel ? "max-w-7xl" : "max-w-5xl",
+        )}
+      >
         {/* Top row: who + the clock. */}
         <div className="flex items-center justify-between">
           <div className="flex flex-col">
@@ -182,9 +225,21 @@ function Scaffold({
           {timer}
         </div>
 
-        {/* Centerpiece: avatar + transcript, calm two-column on wide. */}
-        <div className="mt-6 grid flex-1 items-center gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,420px)]">
+        {/* Centerpiece: avatar + transcript, plus the code panel when open. */}
+        <div
+          className={cn(
+            "mt-6 grid flex-1 items-center gap-6",
+            codePanel
+              ? "lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.1fr)_minmax(0,360px)]"
+              : "lg:grid-cols-[minmax(0,1fr)_minmax(0,420px)]",
+          )}
+        >
           <div className="mx-auto w-full max-w-sm lg:max-w-md">{stage}</div>
+          {codePanel ? (
+            <div className="flex h-full max-h-[60vh] min-h-[280px] flex-col lg:max-h-[68vh]">
+              {codePanel}
+            </div>
+          ) : null}
           <div className="flex h-full max-h-[60vh] min-h-[280px] flex-col lg:max-h-[68vh]">
             {transcript}
           </div>
@@ -211,14 +266,19 @@ function LiveSession({
   sessionId,
   micError,
   onMicError,
+  codeLanguage,
+  runEnabled,
 }: {
   persona: Persona;
   sessionId: string;
   /** Mic-failure banner text — owned by <LiveRoom>, which also catches room-level capture failures. */
   micError: string | null;
   onMicError: (message: string | null) => void;
+  codeLanguage: CodeLanguage;
+  runEnabled: boolean;
 }) {
   const router = useRouter();
+  const room = useRoomContext();
   const connectionState = useConnectionState();
   const connected = connectionState === ConnectionState.Connected;
   const reconnecting =
@@ -229,6 +289,36 @@ function LiveSession({
   const transcriptions = useTranscriptions();
 
   const [ending, setEnding] = React.useState(false);
+  const [codeOpen, setCodeOpen] = React.useState(false);
+  // Lives HERE, not in <CodePanel>: the panel is only mounted while the toggle
+  // is open, so a note pushed with the panel closed would otherwise be lost.
+  const { note: agentNote } = useAgentCodePush();
+  const [thinking, setThinking] = React.useState(false);
+  // Set once the candidate toggles the panel by hand, so an automatic open on
+  // the coding round never fights a deliberate close.
+  const codeTouchedRef = React.useRef(false);
+  const startedAtRef = React.useRef<number>(Date.now());
+
+  // The worker publishes `di.section` as a participant attribute when the plan
+  // moves into a new round. Auto-open the editor for the coding round so the
+  // candidate does not have to discover the toggle mid-problem.
+  // A note is useless if the candidate cannot see it — open the panel for it.
+  React.useEffect(() => {
+    if (agentNote) setCodeOpen(true);
+  }, [agentNote]);
+
+  React.useEffect(() => {
+    if (!room) return;
+    function onAttributes(changed: Record<string, string>) {
+      if (changed[SECTION_ATTRIBUTE] === "coding" && !codeTouchedRef.current) {
+        setCodeOpen(true);
+      }
+    }
+    room.on(RoomEvent.ParticipantAttributesChanged, onAttributes);
+    return () => {
+      room.off(RoomEvent.ParticipantAttributesChanged, onAttributes);
+    };
+  }, [room]);
 
   // A publishing mic proves capture works again — clear any stale failure banner.
   React.useEffect(() => {
@@ -318,12 +408,97 @@ function LiveSession({
       });
   }
 
+  function sendCodeSnapshot(
+    code: string,
+    language: CodeLanguage,
+    shared: boolean,
+  ) {
+    const elapsedSec = (Date.now() - startedAtRef.current) / 1000;
+    const message = formatCodeMessage(code, language, elapsedSec, shared);
+    if (shared) {
+      // Only an explicit share belongs in the transcript as a candidate turn;
+      // debounced auto-snapshots would flood it while the candidate types.
+      setTypedTurns((prev) => [
+        ...prev,
+        {
+          id: `code-${Date.now()}-${prev.length}`,
+          text: `Shared code (${language})`,
+          at: Date.now(),
+        },
+      ]);
+    }
+    void localParticipant
+      .sendText(message, { topic: AGENT_CHAT_TOPIC })
+      .catch(() => {
+        // no-op if the room isn't ready
+      });
+  }
+
+  /**
+   * Run the buffer in the sandbox and publish the result so the interviewer
+   * reacts to the SAME failure the candidate is looking at. Only reachable when
+   * RUN_CODE_PROVIDER is enabled (otherwise no Run button is rendered).
+   */
+  async function runCode(code: string, language: CodeLanguage) {
+    let output: string;
+    try {
+      const res = await fetch("/api/run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId, language, code }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        output?: string;
+        error?: string;
+      };
+      output = res.ok
+        ? (data.output ?? "(no output)")
+        : (data.error ?? `Run failed (${res.status}).`);
+    } catch {
+      output = "Could not reach the execution sandbox.";
+    }
+
+    const message = `[RUN output]\n${output}`;
+    setTypedTurns((prev) => [
+      ...prev,
+      { id: `run-${Date.now()}-${prev.length}`, text: message, at: Date.now() },
+    ]);
+    void localParticipant
+      .sendText(message, { topic: AGENT_CHAT_TOPIC })
+      .catch(() => {
+        // no-op if the room isn't ready
+      });
+  }
+
+  function holdTheFloor() {
+    if (thinking) return;
+    setThinking(true);
+    window.setTimeout(() => setThinking(false), THINKING_HOLD_MS);
+    void localParticipant
+      .sendText(THINKING_SIGNAL, { topic: AGENT_CHAT_TOPIC })
+      .catch(() => {
+        // no-op if the room isn't ready
+      });
+  }
+
   return (
     <Scaffold
       persona={persona}
       stage={<VoiceStage persona={persona} />}
       transcript={<TranscriptPanel turns={turns} live className="h-full" />}
       timer={<SessionTimer running={connected} />}
+      codePanel={
+        codeOpen ? (
+          <CodePanel
+            sessionId={sessionId}
+            defaultLanguage={codeLanguage}
+            agentNote={agentNote}
+            disabled={!connected}
+            onSnapshot={sendCodeSnapshot}
+            onRun={runEnabled ? runCode : undefined}
+          />
+        ) : undefined
+      }
       controls={
         <div className="flex flex-col items-center gap-3">
           {/* Visible only when the browser blocks autoplay — StartAudio toggles
@@ -337,6 +512,13 @@ function LiveSession({
             onToggleMute={() => void toggleMute()}
             onEnd={() => void endInterview()}
             ending={ending}
+            codeOpen={codeOpen}
+            onToggleCode={() => {
+              codeTouchedRef.current = true;
+              setCodeOpen((open) => !open);
+            }}
+            thinking={thinking}
+            onThinking={holdTheFloor}
           />
         </div>
       }
@@ -365,19 +547,46 @@ function LiveSession({
 /* PREVIEW session — zero LiveKit hooks; static sample data offline.    */
 /* ------------------------------------------------------------------ */
 
-function PreviewSession({ persona }: { persona: Persona }) {
+function PreviewSession({
+  persona,
+  sessionId,
+  codeLanguage,
+}: {
+  persona: Persona;
+  sessionId: string;
+  codeLanguage: CodeLanguage;
+}) {
+  // The panel is fully usable offline — typing and the language selector work,
+  // and snapshots are no-ops because `disabled` short-circuits publishing.
+  // That is exactly WP-A acceptance #1 (zero keys, nothing crashes).
+  const [codeOpen, setCodeOpen] = React.useState(false);
+
   return (
     <Scaffold
       persona={persona}
       stage={<StagePreview persona={persona} />}
       transcript={<TranscriptPanel turns={SAMPLE_TURNS} className="h-full" />}
       timer={<SessionTimer running={false} />}
+      codePanel={
+        codeOpen ? (
+          <CodePanel
+            sessionId={sessionId}
+            defaultLanguage={codeLanguage}
+            disabled
+            onSnapshot={() => {}}
+          />
+        ) : undefined
+      }
       controls={
         <ControlBar
           micEnabled
           onToggleMute={() => {}}
           onEnd={() => {}}
           disabled
+          codeOpen={codeOpen}
+          // Deliberately NOT disabled: the toggle is the one control that must
+          // work without a connection, or the panel is unreachable offline.
+          onToggleCode={() => setCodeOpen((open) => !open)}
         />
       }
       textFallback={<TextFallback onSend={() => {}} disabled />}
@@ -482,7 +691,14 @@ function ConnectionLostShell({
 /* Orchestrator.                                                        */
 /* ------------------------------------------------------------------ */
 
-export function LiveRoom({ sessionId, persona, token, url }: LiveRoomProps) {
+export function LiveRoom({
+  sessionId,
+  persona,
+  token,
+  url,
+  codeLanguage = DEFAULT_CODE_LANGUAGE,
+  runEnabled = false,
+}: LiveRoomProps) {
   const router = useRouter();
 
   // Guard the browser-only LiveKit client from SSR / first hydration.
@@ -545,7 +761,13 @@ export function LiveRoom({ sessionId, persona, token, url }: LiveRoomProps) {
 
   // Offline / not-connected: the build + no-keys path. Renders fully.
   if (!canConnect) {
-    return <PreviewSession persona={persona} />;
+    return (
+      <PreviewSession
+        persona={persona}
+        sessionId={sessionId}
+        codeLanguage={codeLanguage}
+      />
+    );
   }
 
   // Before mount (genuine live path), show a neutral connecting shell so SSR
@@ -585,6 +807,8 @@ export function LiveRoom({ sessionId, persona, token, url }: LiveRoomProps) {
         sessionId={sessionId}
         micError={micError}
         onMicError={setMicError}
+        codeLanguage={codeLanguage}
+        runEnabled={runEnabled}
       />
     </LiveKitRoom>
   );

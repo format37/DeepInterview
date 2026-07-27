@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   LanguageModeSchema,
   LocalizedTextSchema,
+  PacingProfileSchema,
   SectionSchema,
 } from "./primitives";
 
@@ -28,5 +29,9 @@ export const QuestionPlanSchema = z.object({
   questions: z.array(PlannedQuestionSchema),
   time_budget_min: z.number().int(),
   language_mode: LanguageModeSchema,
+  // Rides on the plan next to language_mode because the plan is the only
+  // per-session config the live worker reads back (via GET /api/session/{id}).
+  // Defaulted so already-persisted plans keep validating.
+  pacing_profile: PacingProfileSchema.default("balanced"),
 });
 export type QuestionPlan = z.infer<typeof QuestionPlanSchema>;

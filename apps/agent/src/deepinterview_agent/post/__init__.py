@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 
 from ..core.logging import get_logger
 from ..shared_models import LanguageReport, ScoreCard
+from .coding import coding_round_happened, score_code
 from .evaluator import evaluate
 from .language_coach import coach
 from .report import (
@@ -43,7 +44,14 @@ if TYPE_CHECKING:
 
 log = get_logger(__name__)
 
-__all__ = ["coach", "evaluate", "generate_report", "run_score", "verify_scores"]
+__all__ = [
+    "coach",
+    "evaluate",
+    "generate_report",
+    "run_score",
+    "score_code",
+    "verify_scores",
+]
 
 
 def _missing_context_scorecard(session_id: str) -> ScoreCard:
@@ -250,6 +258,17 @@ async def _run_score_locked(req: ScoreRequest, deps: Deps) -> ScoreCard:
         log.error("post: evaluate stage failed for %s; marking error (no card persisted)", req.session_id)
         await deps.repo.update_status(req.session_id, "error")
         return _degraded_scorecard(ctx, [], _fallback_language_report())
+
+    # Coding round (WP-A4). Appended BEFORE the verifier so a weak coding score
+    # also gets the adversarial pass. Returns None when the candidate never
+    # wrote code, and a failed stage adds nothing — "no signal" beats a
+    # fabricated competency.
+    if coding_round_happened(ctx):
+        coding_score = await _guarded(
+            score_code(ctx, deps), label="coding", timeout=timeout
+        )
+        if coding_score is not None:
+            comp_scores = [*comp_scores, coding_score]
 
     # Optional adversarial calibration pass (gated, OFF by default). Guarded so a
     # verifier failure leaves the evaluated scores untouched rather than degrading.

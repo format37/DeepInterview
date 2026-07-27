@@ -23,8 +23,16 @@ from __future__ import annotations
 
 from livekit.agents import Agent, RunContext, function_tool
 
+from ..core.logging import get_logger
 from . import state
 from .state import InterviewUserdata
+
+log = get_logger(__name__)
+
+# Text-stream topic for agent -> browser editor pushes. Deliberately NOT
+# "lk.chat": that topic is the candidate -> agent channel consumed by RoomIO,
+# and a collision would feed the agent its own notes as candidate input.
+CODE_PUSH_TOPIC = "di.code"
 
 
 def _localized(text: dict[str, str], primary: str) -> str:
@@ -40,6 +48,45 @@ def _wrap_signal() -> str:
     )
 
 
+def _enter_section(ud: InterviewUserdata, section: str) -> None:
+    """Point the cursor at ``section`` before a persona handoff.
+
+    Best-effort: a plan with no question in that section leaves the cursor
+    untouched, so the round still opens on the current question rather than
+    derailing the interview.
+    """
+    if state.jump_to_section(ud, section) is None:
+        log.info("handoff: plan has no %s question; cursor left at %d", section, ud.ctx.cursor)
+
+
+# Everything the model emits is READ ALOUD by TTS. Without saying so, a chat
+# model formats its answer the way it always does -- fenced code blocks, `###`
+# headings, numbered lists -- and the voice stack dutifully speaks the markup,
+# the punctuation and the candidate's own code back at them. Observed in a real
+# session: multi-part answers the candidate could not hold in their head, and
+# their whole buffer recited verbatim, which no human interviewer does.
+#
+# This is a PROMPT defect, not a weak model: nothing in the instructions ever
+# told it the channel was speech.
+SPOKEN_OUTPUT_RULES = (
+    "HOW YOU SPEAK — this is a VOICE call. Every word you produce is read "
+    "aloud by a speech synthesiser; the candidate cannot see your text.\n"
+    "- NEVER use markdown: no code fences, no backticks, no ### headings, no "
+    "bullet points, no numbered lists. They are pronounced literally and are "
+    "incomprehensible out loud.\n"
+    "- NEVER read code aloud verbatim, and never recite the candidate's own "
+    "code back to them. Refer to it the way a person would: 'the while loop', "
+    "'your strip call', 'the variable you named s'.\n"
+    "- Make ONE point per turn. Two or three short sentences. If you catch "
+    "yourself about to say 'first... second... third', stop after the first "
+    "and let them answer.\n"
+    "- If the candidate asks you to slow down, repeat, or go one step at a "
+    "time, COMPLY IMMEDIATELY and say only the single next step.\n"
+    "- To show code, do not speak it: call the write_in_editor tool so it "
+    "appears in their editor, then say one sentence about it."
+)
+
+
 def build_instructions(ud: InterviewUserdata) -> str:
     """Lean per-question system prompt: compact summary + current question."""
     primary = ud.ctx.plan.language_mode.primary
@@ -51,6 +98,7 @@ def build_instructions(ud: InterviewUserdata) -> str:
     return (
         "You are a senior, friendly technical interviewer running a real-time "
         "voice mock interview. Speak naturally and concisely.\n\n"
+        f"{SPOKEN_OUTPUT_RULES}\n\n"
         f"{summary}\n\n"
         f"Primary language: {primary}.\n"
         f"Current question to ask: {question_line}\n\n"
@@ -58,7 +106,11 @@ def build_instructions(ud: InterviewUserdata) -> str:
         "light follow-up. When the answer is complete, call save_answer with the "
         "candidate's answer, then call get_next_question to proceed. Use "
         "next_section to move to a different round, request_clarification only if "
-        "the candidate seems confused. Never read the rubric aloud."
+        "the candidate seems confused. Never read the rubric aloud.\n\n"
+        "Ask EXACTLY ONE question per turn. Never chain two questions together, "
+        "and never join them with \"and also\". If an answer is incomplete, ask a "
+        "single follow-up rather than a list. A silence is the candidate "
+        "thinking — wait rather than filling it."
     )
 
 
@@ -210,10 +262,55 @@ class Interviewer(Agent):
         return "Interview ended. Say nothing further."
 
     @function_tool
+    async def write_in_editor(
+        self,
+        context: RunContext[InterviewUserdata],
+        text: str,
+    ) -> str:
+        """Write a note into the candidate's code editor instead of speaking it.
+
+        Use this instead of dictating code aloud: a comment naming the next
+        step, a worked example, a test case, a signature to fill in. The text is
+        APPENDED to their buffer as a comment block — it never overwrites what
+        they typed. After calling this, say ONE short sentence about what you
+        put there; do not read it out.
+
+        Args:
+            text: The exact lines to insert. Plain text, no markdown fences.
+        """
+        note = (text or "").strip()
+        if not note:
+            return "nothing to write"
+        try:
+            room_io = context.session.room_io
+        except RuntimeError:
+            # Session started without a room (offline/tests) — never fail a turn.
+            return "editor unavailable"
+        target = getattr(room_io, "linked_participant", None)
+        try:
+            await room_io.room.local_participant.send_text(
+                note,
+                topic=CODE_PUSH_TOPIC,
+                destination_identities=[target.identity] if target else None,
+            )
+        except Exception:  # noqa: BLE001 - a UI nicety must never break a turn
+            log.warning("write_in_editor: could not push to the editor")
+            return "could not write to the editor"
+        state.add_turn(
+            context.userdata, "assistant", note, kind="code", language="plain"
+        )
+        return "written to the editor"
+
+    @function_tool
     async def start_coding_round(self, context: RunContext[InterviewUserdata]) -> Agent:
         """Hand off to the coding-round persona (native LiveKit agent handoff)."""
         from .handoffs import CodingRoundAgent
 
+        # Move the cursor with the persona. Swapping persona alone leaves
+        # current_question() on the OLD question, so the new round opens by
+        # re-asking it — which reads to the candidate as the interviewer
+        # refusing to move on.
+        _enter_section(context.userdata, "coding")
         return CodingRoundAgent(context.userdata, chat_ctx=self.chat_ctx)
 
     @function_tool
@@ -223,4 +320,5 @@ class Interviewer(Agent):
         """Hand off to the behavioral-round persona (native LiveKit agent handoff)."""
         from .handoffs import BehavioralAgent
 
+        _enter_section(context.userdata, "behavioral")
         return BehavioralAgent(context.userdata, chat_ctx=self.chat_ctx)

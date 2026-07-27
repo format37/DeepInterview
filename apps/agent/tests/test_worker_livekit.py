@@ -589,3 +589,93 @@ def test_shutdown_repo_save_context_failure_marks_error_and_skips_scoring(
     assert ("update_status:error", drive.session_id) in drive.repo.calls
     assert build_deps().repo.get_status(drive.session_id) == "error"
     assert not any(u.endswith("/api/score") for u in drive.http.urls())
+
+
+# --- TTS providers usable with keys a self-hoster already has ----------------
+# Added after a real session died mid-sentence: the ElevenLabs FREE tier is
+# 10,000 characters TOTAL, and when it runs out the agent stops producing audio
+# with no user-visible error. Needing a third vendor just to be heard is a bad
+# answer when the same person already holds OpenAI and Deepgram keys.
+
+
+def _settings(**overrides):
+    """Settings with every provider key BLANK unless the test sets it.
+
+    Settings reads `.env` and the process environment, and the worker container
+    is started with the real keys via compose `env_file` — so without this the
+    fail-fast assertions would silently pass on the operator's actual keys.
+    """
+    from deepinterview_agent.core.config import Settings
+
+    blank = {
+        "openai_api_key": None,
+        "deepgram_api_key": None,
+        "elevenlabs_api_key": None,
+        "cartesia_api_key": None,
+        "gemini_api_key": None,
+    }
+    return Settings(**{**blank, **overrides})
+
+
+def test_openai_tts_is_selectable() -> None:
+    from livekit.plugins import openai as openai_plugin
+
+    from deepinterview_agent.worker import build_tts
+
+    tts = build_tts(_settings(tts_provider="openai", openai_api_key="sk-test"))
+    assert isinstance(tts, openai_plugin.TTS)
+
+
+def test_deepgram_tts_is_selectable_for_english() -> None:
+    from livekit.plugins import deepgram
+
+    from deepinterview_agent.worker import build_tts
+
+    tts = build_tts(
+        _settings(tts_provider="deepgram", deepgram_api_key="dg-test"), "en"
+    )
+    assert isinstance(tts, deepgram.TTS)
+
+
+def test_deepgram_tts_does_not_silently_speak_english_for_other_languages() -> None:
+    """Aura is English-only; a Vietnamese session must not become English."""
+    from livekit.plugins import deepgram
+
+    from deepinterview_agent.worker import build_tts
+
+    tts = build_tts(
+        _settings(
+            tts_provider="deepgram",
+            deepgram_api_key="dg-test",
+            elevenlabs_api_key="el-test",
+        ),
+        "vi",
+    )
+    assert not isinstance(tts, deepgram.TTS)
+
+
+def test_an_explicit_choice_beats_the_elevenlabs_branch() -> None:
+    """Selecting openai must win even when an ElevenLabs key is still present."""
+    from livekit.plugins import openai as openai_plugin
+
+    from deepinterview_agent.worker import build_tts
+
+    tts = build_tts(
+        _settings(
+            tts_provider="openai",
+            openai_api_key="sk-test",
+            elevenlabs_api_key="el-test",
+        )
+    )
+    assert isinstance(tts, openai_plugin.TTS)
+
+
+def test_fail_fast_covers_the_new_providers() -> None:
+    import pytest
+
+    from deepinterview_agent.worker import _require_live_providers
+
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        _require_live_providers(_settings(tts_provider="openai"))
+    with pytest.raises(RuntimeError, match="DEEPGRAM_API_KEY"):
+        _require_live_providers(_settings(tts_provider="deepgram"))

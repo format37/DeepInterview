@@ -14,9 +14,14 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 LANGUAGES = ("en", "vi", "es", "zh", "hi", "id", "pt", "fr", "de", "ja")
 Language = Literal["en", "vi", "es", "zh", "hi", "id", "pt", "fr", "de", "ja"]
+SECTIONS = ("intro", "behavioral", "technical", "coding", "wrap")
 Section = Literal["intro", "behavioral", "technical", "coding", "wrap"]
 Seniority = Literal["intern", "junior", "mid", "senior", "staff", "principal"]
 MasteryLevel = Literal["weak", "developing", "solid", "strong"]
+# Order matters: build_mock fills a required Literal with its FIRST member, so
+# the safe default leads. Mirrors PACING_PROFILES / TURN_KINDS in primitives.ts.
+PacingProfile = Literal["snappy", "balanced", "deep"]
+TurnKind = Literal["speech", "code", "run_output"]
 
 
 def _validate_localized_text(v: dict[str, str]) -> dict[str, str]:
@@ -150,6 +155,9 @@ class QuestionPlan(BaseModel):
     questions: list[PlannedQuestion]
     time_budget_min: int
     language_mode: LanguageMode
+    # Rides on the plan next to language_mode because the plan is the only
+    # per-session config the live worker reads back. Mirrors question.ts.
+    pacing_profile: PacingProfile = "balanced"
 
 
 # --- answer ------------------------------------------------------------------
@@ -163,6 +171,41 @@ class AnswerRecord(BaseModel):
     ended_at: str
     duration_sec: float | None = None
     followups_asked: list[str] = Field(default_factory=list)
+
+
+# --- transcript --------------------------------------------------------------
+
+
+class SessionTurn(BaseModel):
+    """One utterance in the live session log. Mirrors transcript.ts.
+
+    Named SessionTurn, not TranscriptTurn: the web report already has a
+    component-local ``TranscriptTurn`` that is a per-question rollup.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    role: str
+    text: str
+    question_id: str = ""
+    kind: TurnKind = "speech"
+    # Editor language for `code` turns; None for speech.
+    language: str | None = None
+
+
+class CodeSnapshot(BaseModel):
+    """A point-in-time capture of the candidate's editor. Mirrors transcript.ts.
+
+    Lives on InterviewContext rather than the transcript because the scorer only
+    ever loads the context -- the transcript column is written but never read.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    language: str
+    code: str
+    # Seconds since interview start, so the scorer can weigh trajectory and not
+    # just the final state.
+    at_sec: float = 0
+    question_id: str = ""
 
 
 # --- score -------------------------------------------------------------------
@@ -262,6 +305,9 @@ class InterviewContext(BaseModel):
     cursor: int = 0
     answers: list[AnswerRecord] = Field(default_factory=list)
     scorecard: ScoreCard | None = None
+    # Editor snapshots from the coding round. Empty means no coding round
+    # happened, which is what suppresses the `coding` competency in scoring.
+    code_snapshots: list[CodeSnapshot] = Field(default_factory=list)
 
 
 # --- room --------------------------------------------------------------------
@@ -299,6 +345,12 @@ class PrepRequest(BaseModel):
     # still validates; when present it is stamped on the `sessions` row so the
     # report's RLS read (auth.uid() = user_id) can see the row. Mirrors api.ts.
     user_id: str | None = None
+    # Thinking-pace preset chosen on the setup screen. Defaulted so existing
+    # callers keep working without sending it. Mirrors api.ts.
+    pacing_profile: PacingProfile = "balanced"
+    # Which rounds to actually run. Defaults to the full interview; narrowing it
+    # lets a candidate drill one round (e.g. coding only). Mirrors api.ts.
+    sections: list[Section] = Field(default_factory=lambda: list(SECTIONS))
 
 
 class PrepResponse(BaseModel):
@@ -359,6 +411,8 @@ MODELS: dict[str, type[BaseModel]] = {
     "LanguageMode": LanguageMode,
     "QuestionPlan": QuestionPlan,
     "AnswerRecord": AnswerRecord,
+    "SessionTurn": SessionTurn,
+    "CodeSnapshot": CodeSnapshot,
     "CompetencyScore": CompetencyScore,
     "LanguageReport": LanguageReport,
     "ModelAnswer": ModelAnswer,

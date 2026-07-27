@@ -59,6 +59,13 @@ export const serverEnv = {
   get lightragApiSecret(): string | undefined {
     return process.env.LIGHTRAG_API_SECRET || undefined;
   },
+  /**
+   * Sandboxed code execution (WP-A3). "none" (default) means the Run button is
+   * never rendered and POST /v1/run returns 503 — no reachable execution path.
+   */
+  get runCodeProvider(): string {
+    return process.env.RUN_CODE_PROVIDER || "none";
+  },
 };
 
 /** True when both public Supabase keys are present (needed for auth). */
@@ -73,6 +80,11 @@ export function isLiveKitConfigured(): boolean {
     serverEnv.livekitApiKey &&
     serverEnv.livekitApiSecret,
   );
+}
+
+/** True only when code execution is explicitly enabled. */
+export function isRunCodeEnabled(): boolean {
+  return serverEnv.runCodeProvider.toLowerCase() !== "none";
 }
 
 /** True when all R2 credentials needed to presign an upload are present. */

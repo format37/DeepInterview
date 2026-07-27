@@ -5,8 +5,11 @@ import { useCallback, useRef, useState } from "react";
 import { UploadCloud, FileText, X } from "lucide-react";
 import {
   LANGUAGES,
+  SECTIONS,
   type Language,
   type LanguageMode,
+  type PacingProfile,
+  type Section,
 } from "@deepinterview/shared";
 import { startSession } from "@/app/setup/actions";
 import { PERSONAS, DEFAULT_PERSONA_ID } from "@/lib/personas";
@@ -40,6 +43,33 @@ const LANGUAGE_LABELS: Partial<Record<Language, string>> = {
 const OFFERED: Language[] = (
   ["en", "vi", "es", "zh", "fr", "de", "ja"] as Language[]
 ).filter((l) => (LANGUAGES as readonly string[]).includes(l));
+
+// How long the interviewer waits after you sound finished before it speaks.
+// `balanced` is the default because a technical answer has thinking pauses that
+// read as end-of-turn to the semantic model.
+// Which rounds to run. All on = the normal full interview; unticking lets you
+// drill one round (e.g. coding only) instead of sitting through the whole thing.
+const SECTION_LABELS: Record<Section, string> = {
+  intro: "Intro",
+  behavioral: "Behavioral",
+  technical: "Technical",
+  coding: "Live coding",
+  wrap: "Wrap-up",
+};
+
+const PACING_OPTIONS = [
+  {
+    id: "snappy",
+    labelKey: "setup.pacingSnappy",
+    hintKey: "setup.pacingSnappyHint",
+  },
+  {
+    id: "balanced",
+    labelKey: "setup.pacingBalanced",
+    hintKey: "setup.pacingBalancedHint",
+  },
+  { id: "deep", labelKey: "setup.pacingDeep", hintKey: "setup.pacingDeepHint" },
+] as const;
 
 type Step = { key: string; label: string };
 
@@ -90,6 +120,8 @@ export function SetupForm({ r2Configured }: { r2Configured: boolean }) {
   const [primary, setPrimary] = useState<Language>("en");
   const [mixed, setMixed] = useState(false);
   const [personaId, setPersonaId] = useState(DEFAULT_PERSONA_ID);
+  const [pacing, setPacing] = useState<PacingProfile>("balanced");
+  const [sections, setSections] = useState<Section[]>([...SECTIONS]);
 
   const [dragging, setDragging] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -122,7 +154,7 @@ export function SetupForm({ r2Configured }: { r2Configured: boolean }) {
       : jdLen < MIN_JD_CHARS
         ? `Paste the full posting — this looks too short (at least ${MIN_JD_CHARS} characters).`
         : null;
-  const canSubmit = !cvError && !jdError && !submitting;
+  const canSubmit = !cvError && !jdError && sections.length > 0 && !submitting;
 
   // Fill the form with a matched sample (testing / demo). Clears any chosen file
   // so the pasted sample CV text is what gets submitted.
@@ -224,6 +256,10 @@ export function SetupForm({ r2Configured }: { r2Configured: boolean }) {
         jd_text: jdText.trim(),
         company: company.trim(),
         language_mode,
+        pacing_profile: pacing,
+        // Keep the canonical order regardless of click order, so the interview
+        // still runs intro -> ... -> wrap.
+        sections: SECTIONS.filter((s) => sections.includes(s)),
       });
 
       if (!result.ok) {
@@ -493,6 +529,88 @@ export function SetupForm({ r2Configured }: { r2Configured: boolean }) {
         </CardContent>
       </Card>
 
+      {/* Rounds */}
+      <Card>
+        <CardHeader>
+          <CardTitle>{t(messages, "setup.roundsLabel")}</CardTitle>
+          <CardDescription>{t(messages, "setup.roundsHint")}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3 pb-6">
+          <div className="flex flex-wrap gap-2">
+            {SECTIONS.map((section) => {
+              const on = sections.includes(section);
+              return (
+                <button
+                  key={section}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() =>
+                    setSections((prev) =>
+                      prev.includes(section)
+                        ? prev.filter((s) => s !== section)
+                        : [...prev, section],
+                    )
+                  }
+                  className={cn(
+                    "rounded-[10px] border px-3.5 py-2 text-[13px] transition-colors",
+                    on
+                      ? "border-accent bg-accent-soft text-accent"
+                      : "border-line text-ink-soft hover:border-ink",
+                  )}
+                >
+                  {SECTION_LABELS[section]}
+                </button>
+              );
+            })}
+          </div>
+          {sections.length === 0 ? (
+            <p className="text-[12.5px] text-accent" role="alert">
+              {t(messages, "setup.roundsEmpty")}
+            </p>
+          ) : sections.length === 1 ? (
+            <p className="text-[12.5px] text-ink-soft">
+              {t(messages, "setup.roundsFocused")}
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {/* Thinking pace */}
+      <Card>
+        <CardHeader>
+          <CardTitle>{t(messages, "setup.pacingLabel")}</CardTitle>
+          <CardDescription>{t(messages, "setup.pacingHint")}</CardDescription>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 gap-3 pb-6 sm:grid-cols-3">
+          {PACING_OPTIONS.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              onClick={() => setPacing(option.id)}
+              aria-pressed={pacing === option.id}
+              className={cn(
+                "flex flex-col gap-2 rounded-[10px] border p-3 text-left transition-colors",
+                pacing === option.id
+                  ? "border-accent bg-accent-soft"
+                  : "border-line hover:border-ink",
+              )}
+            >
+              <span
+                className={cn(
+                  "text-[13px] font-medium",
+                  pacing === option.id ? "text-accent" : "text-ink",
+                )}
+              >
+                {t(messages, option.labelKey)}
+              </span>
+              <span className="text-[12px] leading-snug text-ink-soft">
+                {t(messages, option.hintKey)}
+              </span>
+            </button>
+          ))}
+        </CardContent>
+      </Card>
+
       {/* Persona */}
       <Card>
         <CardHeader>
@@ -515,7 +633,11 @@ export function SetupForm({ r2Configured }: { r2Configured: boolean }) {
             >
               <div
                 className="aspect-[4/3] w-full rounded-md border border-line bg-paper bg-cover bg-center"
-                style={{ backgroundImage: `url(${p.poster_url})` }}
+                style={
+                  p.poster_url
+                    ? { backgroundImage: `url(${p.poster_url})` }
+                    : undefined
+                }
                 aria-hidden
               />
               <div>

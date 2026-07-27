@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { CitationSchema } from "./company";
-import { LanguageSchema, LanguageModeSchema } from "./primitives";
+import {
+  LanguageSchema,
+  LanguageModeSchema,
+  PacingProfileSchema,
+  SECTIONS,
+  SectionSchema,
+} from "./primitives";
 import { ScoreCardSchema } from "./score";
 
 export const PrepRequestSchema = z.object({
@@ -12,6 +18,13 @@ export const PrepRequestSchema = z.object({
   // still validates; when present the agent stamps it on the `sessions` row so
   // the report's RLS read (`auth.uid() = user_id`) can see the row.
   user_id: z.string().optional(),
+  // Thinking-pace preset chosen on the setup screen. Defaulted so existing
+  // callers (and the CLI) keep working without sending it.
+  pacing_profile: PacingProfileSchema.default("balanced"),
+  // Which rounds to actually run. Defaults to the full interview, so existing
+  // callers are unaffected; narrowing it lets a candidate drill one round
+  // (e.g. coding only) instead of sitting through the whole thing.
+  sections: z.array(SectionSchema).default([...SECTIONS]),
 });
 export type PrepRequest = z.infer<typeof PrepRequestSchema>;
 

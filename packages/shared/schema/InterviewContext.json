@@ -461,6 +461,15 @@
             "primary",
             "mixed"
           ]
+        },
+        "pacing_profile": {
+          "default": "balanced",
+          "type": "string",
+          "enum": [
+            "snappy",
+            "balanced",
+            "deep"
+          ]
         }
       },
       "required": [
@@ -661,6 +670,33 @@
           "type": "null"
         }
       ]
+    },
+    "code_snapshots": {
+      "default": [],
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "language": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "at_sec": {
+            "default": 0,
+            "type": "number"
+          },
+          "question_id": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "language",
+          "code"
+        ]
+      }
     }
   },
   "required": [

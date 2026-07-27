@@ -131,8 +131,16 @@ def question_planner_prompts(
     company: CompanyIntel,
     gap: GapAnalysis,
     language_mode: LanguageMode,
+    sections: list[str] | None = None,
 ) -> tuple[str, str]:
-    """System/user prompts for the keystone interview-plan generation node."""
+    """System/user prompts for the keystone interview-plan generation node.
+
+    ``sections`` restricts which rounds are planned. The result is also filtered
+    after the call (the model does not reliably obey), but asking for the right
+    shape up front produces a far better plan than filtering a full one down --
+    a coding-only interview wants several coding questions, not the single one
+    a full plan would have contained.
+    """
     primary = language_mode.primary
     primary_name = language_name(primary)
     also_localize = (
@@ -148,10 +156,24 @@ def question_planner_prompts(
         if language_mode.mixed
         else ""
     )
+    wanted = list(sections) if sections else ["intro", "behavioral", "technical", "coding", "wrap"]
+    if len(wanted) == 1:
+        section_rule = (
+            f"- Plan ONLY {wanted[0]} questions -- every question must have "
+            f'section "{wanted[0]}". This is a focused drill of that one round, '
+            "so plan 4-6 questions of increasing difficulty within it and do NOT "
+            "add an intro or wrap question.\n"
+        )
+    else:
+        section_rule = (
+            f"- Use ONLY these sections, in this order: {', '.join(wanted)}. "
+            "Do not emit a question in any other section.\n"
+        )
+
     system = (
         "You are a senior interviewer designing a structured ~15 minute mock "
         "interview. Produce a question plan that:\n"
-        "- Orders sections across intro, behavioral, technical, coding, and wrap.\n"
+        f"{section_rule}"
         "- Follows a RISING difficulty curve scored 1-5 (start easy, ramp up).\n"
         "- Gives every question a target_competency drawn from the gap analysis "
         "(prioritise probe_targets and missing_skills).\n"

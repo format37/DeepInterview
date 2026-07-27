@@ -56,6 +56,9 @@ class InterviewUserdata:
     ctx: InterviewContext
     session_id: str
     transcript: list[dict] = field(default_factory=list)
+    # Live pacing controller, attached by the worker. Untyped and defaulted so
+    # this module stays livekit-free and offline-testable.
+    pacing: object | None = None
 
 
 def current_question(ud: InterviewUserdata) -> PlannedQuestion | None:
@@ -108,6 +111,33 @@ def save_answer(
     return record
 
 
+def jump_to_section(ud: InterviewUserdata, section: str) -> PlannedQuestion | None:
+    """Move the cursor to the first question of ``section`` and return it.
+
+    Searches from the CURRENT cursor forward first, so a normal forward handoff
+    never rewinds the interview; only if nothing matches ahead does it look from
+    the beginning (the candidate asked to go back to a round already passed).
+
+    Returns None when the plan has no question in that section, in which case
+    the cursor is left exactly where it was — a handoff to a section that was
+    never planned must not silently derail the interview.
+
+    Why this exists: the round-handoff tools swap the PERSONA. Without also
+    moving the cursor, the new persona reads ``current_question`` — still the
+    old one — and re-asks it, which reads as the interviewer refusing to move on.
+    """
+    questions = ud.ctx.plan.questions
+    for index in range(ud.ctx.cursor, len(questions)):
+        if questions[index].section == section:
+            ud.ctx.cursor = index
+            return questions[index]
+    for index in range(min(ud.ctx.cursor, len(questions))):
+        if questions[index].section == section:
+            ud.ctx.cursor = index
+            return questions[index]
+    return None
+
+
 def next_section(ud: InterviewUserdata) -> PlannedQuestion | None:
     """Advance the cursor to the first question whose section differs from the
     current one, and return it (or ``None`` if there is no later section).
@@ -130,17 +160,36 @@ def next_section(ud: InterviewUserdata) -> PlannedQuestion | None:
     return questions[cursor] if cursor < len(questions) else None
 
 
-def add_turn(ud: InterviewUserdata, role: str, text: str) -> None:
+def add_turn(
+    ud: InterviewUserdata,
+    role: str,
+    text: str,
+    *,
+    kind: str = "speech",
+    language: str | None = None,
+) -> None:
     """Append a turn to the flat running transcript log.
 
     Each turn is tagged with the question active at the time it was spoken so
     :func:`reconstruct_answers` can recover unsaved answers on shutdown. An
     empty ``question_id`` means the cursor was already past the planned end.
+
+    ``kind`` distinguishes speech from a code-panel snapshot or execution
+    output (see ``SessionTurn`` in shared_models). The non-speech keys are only
+    emitted when they are actually set, so transcripts recorded before live
+    coding existed stay byte-identical.
     """
     q = current_question(ud)
-    ud.transcript.append(
-        {"role": role, "text": text, "question_id": q.id if q is not None else ""}
-    )
+    turn: dict = {
+        "role": role,
+        "text": text,
+        "question_id": q.id if q is not None else "",
+    }
+    if kind != "speech":
+        turn["kind"] = kind
+    if language:
+        turn["language"] = language
+    ud.transcript.append(turn)
 
 
 def reconstruct_answers(ud: InterviewUserdata) -> int:
@@ -181,6 +230,11 @@ def reconstruct_answers(ud: InterviewUserdata) -> int:
     for turn in ud.transcript:
         qid = turn.get("question_id") or ""
         text = (turn.get("text") or "").strip()
+        # A code snapshot is a user turn but is NOT spoken answer text —
+        # joining it in would both corrupt the recovered answer and trivially
+        # clear the _MIN_RECOVERED_WORDS substance gate with a code dump.
+        if turn.get("kind", "speech") != "speech":
+            continue
         if turn.get("role") != "user" or not qid or not text or qid in saved:
             continue
         spoken.setdefault(qid, []).append(text)

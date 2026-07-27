@@ -40,6 +40,35 @@
     },
     "user_id": {
       "type": "string"
+    },
+    "pacing_profile": {
+      "default": "balanced",
+      "type": "string",
+      "enum": [
+        "snappy",
+        "balanced",
+        "deep"
+      ]
+    },
+    "sections": {
+      "default": [
+        "intro",
+        "behavioral",
+        "technical",
+        "coding",
+        "wrap"
+      ],
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "intro",
+          "behavioral",
+          "technical",
+          "coding",
+          "wrap"
+        ]
+      }
     }
   },
   "required": [

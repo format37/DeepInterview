@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections.abc import Callable
 
 from ..core.logging import get_logger
 from . import state
@@ -41,10 +42,17 @@ class Director:
         *,
         interval_sec: float = 5.0,
         enable_adaptive: bool = False,
+        on_section_change: Callable[[str | None], None] | None = None,
     ) -> None:
         self._ud = userdata
         self._interval = interval_sec
         self._enable_adaptive = enable_adaptive
+        # Fired (off the turn path) when the plan moves into a new section, so
+        # the worker can deepen pacing for the coding round and tell the
+        # browser to show the code panel. Never allowed to break the watcher.
+        self._on_section_change = on_section_change
+        self._last_section: str | None = None
+        self._section_seen = False
         self._task: asyncio.Task[None] | None = None
         self.coverage: float = 0.0
         # Advisory adaptive signal; populated only when enable_adaptive is True.
@@ -64,6 +72,18 @@ class Director:
                 await self._task
             self._task = None
 
+    def _notify_section(self, section: str | None) -> None:
+        if self._section_seen and section == self._last_section:
+            return
+        self._section_seen = True
+        self._last_section = section
+        if self._on_section_change is None:
+            return
+        try:
+            self._on_section_change(section)
+        except Exception:  # observation must never break the loop
+            log.exception("director: section-change handler failed (ignored)")
+
     def _coverage(self) -> float:
         total = len(self._ud.ctx.plan.questions)
         if total == 0:
@@ -74,6 +94,7 @@ class Director:
         try:
             while not state.is_complete(self._ud):
                 self.coverage = self._coverage()
+                self._notify_section(state.current_section(self._ud))
                 log.info(
                     "director: coverage=%.0f%% (cursor=%d/%d, section=%s)",
                     self.coverage * 100,

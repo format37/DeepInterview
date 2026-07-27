@@ -18,6 +18,8 @@ scoring are deferred to a shutdown callback so they never block a turn.
 
 from __future__ import annotations
 
+import asyncio
+
 from livekit.agents import (
     AgentSession,
     JobContext,
@@ -30,14 +32,15 @@ from livekit.agents import (
 from .core.config import get_settings
 from .core.deps import build_deps
 from .core.logging import get_logger
-from .live import state
+from .live import codepanel, state
+from .live import pacing as pacing_mod
 from .live.director import Director
 from .live.flusher import TranscriptFlusher
 from .live.guard import SessionGuard
 from .live.guard import wrap_up_line as guard_wrap_up_line
 from .live.interviewer import Interviewer
 from .live.state import InterviewUserdata
-from .shared_models import InterviewContext, RoomMetadata, ScoreRequest
+from .shared_models import CodeSnapshot, InterviewContext, RoomMetadata, ScoreRequest
 
 log = get_logger(__name__)
 
@@ -108,10 +111,178 @@ def wire_transcript_capture(
         role = getattr(item, "role", None)
         text = getattr(item, "text_content", None)
         if role in ("user", "assistant") and text:
+            if role == "assistant":
+                # Regression signal for spoken-output discipline. The persona is
+                # instructed to speak ONE point per turn with no markdown; a
+                # chat model's default is the opposite, and the failure is one a
+                # candidate has to notice and complain about mid-interview. So
+                # measure it rather than trusting the prompt.
+                problems = pacing_mod.spoken_turn_problems(text)
+                if problems:
+                    log.warning(
+                        "spoken_turn: session=%s problems=%s chars=%d turn=%r",
+                        userdata.session_id,
+                        ",".join(problems),
+                        len(text),
+                        text[:200],
+                    )
             if tag_questions:
                 state.add_turn(userdata, role, text)
             else:
                 userdata.transcript.append({"role": role, "text": text})
+
+
+def wire_pacing(session, pacing, userdata: InterviewUserdata) -> None:
+    """Let the candidate hedge out loud without losing the floor.
+
+    A short trailing "let me think" / "hmm" is thinking, not yielding, so it
+    extends the grace instead of ending the turn. The hold lapses on its own so
+    a mis-detection costs one pause, never the session.
+    """
+    release_task: dict[str, object] = {}
+
+    def _schedule_release(seconds: float) -> None:
+        previous = release_task.get("task")
+        if previous is not None:
+            previous.cancel()  # type: ignore[attr-defined]
+
+        # Cancellation is the normal path when a newer hold supersedes this one:
+        # the newer task then owns the release, so letting CancelledError
+        # propagate is exactly right.
+        async def _release_later() -> None:
+            await asyncio.sleep(seconds)
+            pacing.release()
+
+        release_task["task"] = asyncio.create_task(_release_later())
+
+    @session.on("user_input_transcribed")
+    def _on_transcript(ev) -> None:
+        text = getattr(ev, "transcript", "") or ""
+        if pacing.note_transcript(text, is_final=bool(getattr(ev, "is_final", False))):
+            log.info(
+                "pacing: hedge held the floor %.0fs (%r)",
+                pacing_mod.HEDGE_HOLD_SEC,
+                text[-40:],
+            )
+            _schedule_release(pacing_mod.HEDGE_HOLD_SEC)
+
+    userdata.pacing = pacing
+
+
+def _section_change_handler(ctx: JobContext, pacing):
+    """Deepen pacing for the coding round and tell the browser it started.
+
+    The web app has no other way to learn the section — the worker publishes
+    only audio and transcriptions — so a participant attribute is the cheapest
+    sub-second signal. Both halves are best-effort: neither is worth failing a
+    turn over.
+    """
+
+    async def _publish(section: str | None) -> None:
+        try:
+            await ctx.room.local_participant.set_attributes(
+                {"di.section": section or ""}
+            )
+        except Exception:  # noqa: BLE001 - the panel toggle still works manually
+            log.debug("section: could not publish di.section=%s", section)
+
+    def _on_change(section: str | None) -> None:
+        if pacing.sync_section(section):
+            log.info("section: -> %s (pacing profile=%s)", section, pacing.profile)
+        asyncio.create_task(_publish(section))
+
+    return _on_change
+
+
+def build_code_text_input_cb(userdata: InterviewUserdata):
+    """Handle ``[CODE ...]`` / ``[THINKING]`` on the existing lk.chat topic.
+
+    Everything else falls through to the SDK's default behaviour for typed
+    answers, so the accessibility text box keeps working exactly as before.
+
+    Snapshots are ingested SILENTLY (chat context + transcript, no reply) unless
+    the candidate pressed "Share code". A debounced editor would otherwise make
+    the interviewer talk every few seconds while the candidate is mid-thought,
+    which is the very problem WP-B exists to fix.
+    """
+
+    async def _text_input_cb(session, ev) -> None:
+        text = getattr(ev, "text", "") or ""
+
+        if codepanel.is_thinking_signal(text):
+            pacing = getattr(userdata, "pacing", None)
+            if pacing is not None:
+                pacing.hold(pacing_mod.THINKING_HOLD_SEC)
+                log.info("pacing: explicit thinking hold (%.0fs)", pacing_mod.THINKING_HOLD_SEC)
+
+                async def _release_later() -> None:
+                    await asyncio.sleep(pacing_mod.THINKING_HOLD_SEC)
+                    pacing.release()
+
+                asyncio.create_task(_release_later())
+            return
+
+        payload = codepanel.parse_code_message(text)
+        if payload is None:
+            # Ordinary typed answer — reproduce the SDK default exactly.
+            async with session._claim_user_turn():
+                await session.interrupt()
+                session.generate_reply(user_input=text)
+            return
+
+        record_code_snapshot(userdata, payload)
+
+        if payload.shared:
+            async with session._claim_user_turn():
+                await session.interrupt()
+                session.generate_reply(user_input=text)
+            return
+
+        # Silent ingest: the interviewer sees the editor on its next natural
+        # turn. update_chat_ctx does not fire conversation_item_added, so the
+        # transcript entry is written by record_code_snapshot above.
+        try:
+            agent = session.current_agent
+            chat_ctx = agent.chat_ctx.copy()
+            chat_ctx.add_message(role="user", content=text)
+            await agent.update_chat_ctx(chat_ctx)
+        except Exception:  # noqa: BLE001 - the snapshot is still persisted
+            log.warning("code panel: could not inject snapshot into chat context")
+
+    return _text_input_cb
+
+
+def record_code_snapshot(userdata: InterviewUserdata, payload) -> bool:
+    """Persist a snapshot on the context and log it as a `code` turn.
+
+    Returns False when the buffer is byte-identical to the last one recorded —
+    the web debounce already skips those, but the client is not trusted and a
+    reconnect can replay one.
+
+    Snapshots go on ``ctx.code_snapshots`` (not just the transcript) because the
+    scorer only ever loads the context; the transcript column is written but
+    never read back.
+    """
+    snapshots = userdata.ctx.code_snapshots
+    if snapshots and snapshots[-1].code == payload.code:
+        return False
+    question = state.current_question(userdata)
+    snapshots.append(
+        CodeSnapshot(
+            language=payload.language,
+            code=payload.code,
+            at_sec=payload.at_sec,
+            question_id=question.id if question is not None else "",
+        )
+    )
+    state.add_turn(
+        userdata,
+        "user",
+        payload.code,
+        kind="code",
+        language=payload.language,
+    )
+    return True
 
 
 # --- component factories -----------------------------------------------------
@@ -212,6 +383,10 @@ def _require_live_providers(settings) -> None:
         missing.append("CARTESIA_API_KEY (TTS_PROVIDER=cartesia)")
     elif tts == "elevenlabs" and not settings.elevenlabs_api_key:
         missing.append("ELEVENLABS_API_KEY (TTS_PROVIDER=elevenlabs)")
+    elif tts == "openai" and not settings.openai_api_key:
+        missing.append("OPENAI_API_KEY (TTS_PROVIDER=openai)")
+    elif tts == "deepgram" and not settings.deepgram_api_key:
+        missing.append("DEEPGRAM_API_KEY (TTS_PROVIDER=deepgram)")
     if missing:
         raise RuntimeError(
             "Live interview cannot start — missing provider credentials: "
@@ -246,6 +421,34 @@ def build_tts(settings, language="en"):
     lang = _TTS_LANG.get(language, "en")
     provider = settings.tts_provider
     needs_non_cartesia = language not in _CARTESIA_LANGS
+
+    # OpenAI and Deepgram Aura are here because a self-hoster who already holds
+    # one of those keys should not need a THIRD vendor just to be heard. Checked
+    # before the others so an explicit choice always wins — including over the
+    # ElevenLabs branch below, whose free tier is 10k characters TOTAL and, when
+    # it runs out, fails mid-sentence and then silently synthesises nothing.
+    if provider == "openai" and settings.openai_api_key:
+        from livekit.plugins import openai as openai_plugin
+
+        return openai_plugin.TTS(
+            api_key=settings.openai_api_key,
+            model=settings.openai_tts_model,
+            voice=settings.openai_tts_voice,
+        )
+
+    if provider == "deepgram" and settings.deepgram_api_key:
+        from livekit.plugins import deepgram
+
+        # Aura speaks English only; anything else must not silently become
+        # English, so fall through to a multilingual provider instead.
+        if lang == "en":
+            return deepgram.TTS(
+                api_key=settings.deepgram_api_key,
+                model=settings.deepgram_tts_model,
+            )
+        log.warning(
+            "build_tts: deepgram TTS is English-only; %r falls through", language
+        )
 
     # ElevenLabs Flash v2.5 (~75ms, 32 languages incl. vi) is the low-latency
     # multilingual voice: it wins when explicitly selected, and it's the preferred
@@ -293,7 +496,7 @@ _EOU_MODEL_LANGS = frozenset(
 )
 
 
-def build_turn_handling(language: str = "en") -> dict:
+def build_turn_handling(language: str = "en", pacing: str = "balanced") -> dict:
     """Turn-handling config shared by the interview and coach sessions.
 
     Defenses on top of the SDK defaults:
@@ -308,6 +511,13 @@ def build_turn_handling(language: str = "en") -> dict:
     * For languages the model can't judge (e.g. Vietnamese): stretch the
       silence endpointing window instead (1.2s min / 4s max) so natural
       pauses don't end the candidate's turn mid-sentence.
+    * ``pacing`` adds the candidate's chosen thinking grace on top of whichever
+      path is in force — see ``live/pacing.py`` for why that is expressed as
+      ``min_delay`` rather than a separate timer.
+
+    ``pacing="snappy"`` is byte-identical to the behaviour before pacing
+    existed: no endpointing key on the semantic path, and the original
+    1.2s/4.0s window on the fallback path.
     """
     handling: dict = {"interruption": {"min_words": 3}}
     if language in _EOU_MODEL_LANGS:
@@ -317,15 +527,18 @@ def build_turn_handling(language: str = "en") -> dict:
             )
 
             handling["turn_detection"] = MultilingualModel()
+            endpointing = pacing_mod.endpointing_for(pacing, semantic=True)
+            if endpointing is not None:
+                handling["endpointing"] = endpointing
             return handling
         except Exception:  # noqa: BLE001 - optional model; fall through to endpointing
             log.warning("build_turn_handling: turn-detector unavailable; using endpointing")
-    handling["endpointing"] = {"min_delay": 1.2, "max_delay": 4.0}
+    handling["endpointing"] = pacing_mod.endpointing_for(pacing, semantic=False)
     return handling
 
 
-def build_room_options(settings):
-    """Room I/O options: BVC noise cancellation, strictly opt-in (ENABLE_BVC).
+def build_room_options(settings, *, text_input_cb=None):
+    """Room I/O options: BVC noise cancellation + the code-panel text hook.
 
     BVC strips background noise BEFORE VAD/STT see it, but its native filter
     failed to initialize in the slim arm64 container and the input audio
@@ -333,19 +546,42 @@ def build_room_options(settings):
     for the whole session. So it is off unless ENABLE_BVC=true AND the
     deployment is LiveKit Cloud (BVC is a Cloud feature). Noise robustness
     otherwise comes from the semantic turn detector + min_words gate.
-    Returns None (SDK defaults) when not enabled.
-    """
-    url = settings.livekit_url or ""
-    if not settings.enable_bvc or "livekit.cloud" not in url:
-        return None
-    try:
-        from livekit.agents.voice.room_io import AudioInputOptions, RoomOptions
-        from livekit.plugins import noise_cancellation
 
-        return RoomOptions(audio_input=AudioInputOptions(noise_cancellation=noise_cancellation.BVC()))
-    except Exception:  # noqa: BLE001 - optional plugin; raw audio still works
-        log.warning("build_room_options: noise-cancellation unavailable; using raw mic audio")
+    ``text_input_cb`` intercepts the ``lk.chat`` topic so ``[CODE ...]`` and
+    ``[THINKING]`` messages get special handling; anything else falls through to
+    the SDK default. Passing None (the study coach) keeps stock behaviour.
+
+    Returns None (SDK defaults) only when neither feature is in play.
+    """
+    kwargs: dict = {}
+
+    url = settings.livekit_url or ""
+    if settings.enable_bvc and "livekit.cloud" in url:
+        try:
+            from livekit.agents.voice.room_io import AudioInputOptions
+            from livekit.plugins import noise_cancellation
+
+            kwargs["audio_input"] = AudioInputOptions(
+                noise_cancellation=noise_cancellation.BVC()
+            )
+        except Exception:  # noqa: BLE001 - optional plugin; raw audio still works
+            log.warning(
+                "build_room_options: noise-cancellation unavailable; using raw mic audio"
+            )
+
+    if text_input_cb is not None:
+        try:
+            from livekit.agents.voice.room_io import TextInputOptions
+
+            kwargs["text_input"] = TextInputOptions(text_input_cb=text_input_cb)
+        except Exception:  # noqa: BLE001 - typed answers still work via the default
+            log.warning("build_room_options: text-input hook unavailable; code panel disabled")
+
+    if not kwargs:
         return None
+    from livekit.agents.voice.room_io import RoomOptions
+
+    return RoomOptions(**kwargs)
 
 
 def build_vad(proc: JobProcess | None = None):
@@ -444,6 +680,10 @@ async def entrypoint(ctx: JobContext) -> None:
     # Route STT/TTS by the interview's primary language so a non-English session
     # (e.g. Vietnamese) is both understood and spoken — not just prompted for.
     lang_mode = interview_ctx.plan.language_mode
+    pacing_profile = interview_ctx.plan.pacing_profile
+    # Whether the semantic end-of-turn model is in play decides which baseline
+    # the thinking grace is added to (see live/pacing.py).
+    semantic_eou = lang_mode.primary in _EOU_MODEL_LANGS
     session: AgentSession[InterviewUserdata] = AgentSession(
         userdata=userdata,
         stt=build_stt(settings, lang_mode.primary, lang_mode.mixed),
@@ -452,8 +692,23 @@ async def entrypoint(ctx: JobContext) -> None:
         vad=build_vad(ctx.proc),
         # Lean live loop: preemptive generation is on by default in 1.5.x;
         # turn_handling adds the noisy-environment defenses (semantic
-        # end-of-turn + word-gated interruptions — see build_turn_handling).
-        turn_handling=build_turn_handling(lang_mode.primary),
+        # end-of-turn + word-gated interruptions — see build_turn_handling)
+        # plus the candidate's chosen thinking grace.
+        turn_handling=build_turn_handling(lang_mode.primary, pacing_profile),
+    )
+
+    pacing = pacing_mod.PacingController(
+        session,
+        profile=pacing_profile,
+        semantic=semantic_eou,
+        language=lang_mode.primary,
+    )
+    wire_pacing(session, pacing, userdata)
+    log.info(
+        "pacing: profile=%s grace=%.1fs semantic_eou=%s",
+        pacing_profile,
+        pacing_mod.pacing_grace_sec(pacing_profile),
+        semantic_eou,
     )
 
     # Persisted transcript = real committed turns (STT + agent speech), not
@@ -462,7 +717,12 @@ async def entrypoint(ctx: JobContext) -> None:
     wire_audio_path_logging(ctx, session)
 
     director = Director(
-        userdata, enable_adaptive=settings.enable_adaptive_difficulty
+        userdata,
+        enable_adaptive=settings.enable_adaptive_difficulty,
+        # Off the turn path: the Director already ticks every 5s reading the
+        # section, so it is the natural place to deepen pacing for the coding
+        # round and to tell the browser the round started.
+        on_section_change=_section_change_handler(ctx, pacing),
     )
     director.start()
 
@@ -480,10 +740,26 @@ async def entrypoint(ctx: JobContext) -> None:
     # Cost discipline (Golden Rule #5): collect per-session STT/LLM/TTS usage so
     # voice cost is observable, and log the summary at shutdown.
     usage_collector = metrics.UsageCollector()
+    # Running TTS character tally. The shutdown summary is too late to be
+    # useful: paid voice quota is consumed per synthesised character, and the
+    # failure mode when it runs out is SILENT — the agent simply stops
+    # producing audio mid-sentence. Logging as it accrues makes an overlong
+    # persona visible while the session is still running, and survives a worker
+    # that dies before shutdown.
+    tts_chars = {"total": 0}
 
     @session.on("metrics_collected")
     def _on_metrics(ev) -> None:
         usage_collector.collect(ev.metrics)
+        spoken = getattr(ev.metrics, "characters_count", None)
+        if spoken:
+            tts_chars["total"] += spoken
+            log.info(
+                "tts_usage: session=%s turn_chars=%d session_total=%d",
+                session_id,
+                spoken,
+                tts_chars["total"],
+            )
 
     api_base = _api_base(settings)
 
@@ -627,7 +903,9 @@ async def entrypoint(ctx: JobContext) -> None:
 
     ctx.add_shutdown_callback(_on_shutdown)
 
-    room_options = build_room_options(settings)
+    room_options = build_room_options(
+        settings, text_input_cb=build_code_text_input_cb(userdata)
+    )
     start_kwargs = {"room_options": room_options} if room_options is not None else {}
     await session.start(
         agent=Interviewer(userdata),

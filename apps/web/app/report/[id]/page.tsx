@@ -20,6 +20,7 @@ import { LanguageReportCard } from "@/components/report/language-report-card";
 import { StrengthsGaps } from "@/components/report/strengths-gaps";
 import { ModelAnswers } from "@/components/report/model-answers";
 import { ScoringPoll } from "@/components/report/scoring-poll";
+import { CodeSection } from "@/components/report/code-section";
 import {
   TranscriptSection,
   type TranscriptTurn,
@@ -392,6 +393,13 @@ export default async function ReportPage({
           questionText={questionText}
         />
       </section>
+
+      {/* Code from the live coding round (renders nothing without one). */}
+      {loaded.context?.code_snapshots?.length ? (
+        <section className="mt-4">
+          <CodeSection snapshots={loaded.context.code_snapshots} />
+        </section>
+      ) : null}
 
       {/* Transcript */}
       <section className="mt-4">

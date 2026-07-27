@@ -160,6 +160,30 @@ class Settings(BaseSettings):
     # and local runs don't write drafts; enable in production via env.
     enable_skill_distiller: bool = False
 
+    # --- code execution (WP-A3) ----------------------------------------------
+    # "none" (default, and the CI default) means NO execution path is reachable:
+    # POST /v1/run returns 503 and the web app renders no Run button. "docker"
+    # runs snippets in a throwaway hardened container -- read the security
+    # warning in core/sandbox.py before enabling, since it requires giving this
+    # container a Docker socket, which is root-equivalent on the host.
+    run_code_provider: str = "none"
+
+    # --- session archive -----------------------------------------------------
+    # Directory for one deterministic YAML per session (full context + metrics
+    # + transcript). Empty (the default) disables it entirely, so the standard
+    # build and CI never write to disk. Sessions otherwise live only in process
+    # memory and are destroyed by any restart.
+    session_archive_dir: str = ""
+
+    # --- extra TTS voices ----------------------------------------------------
+    # Usable with keys a self-hoster likely already has, so a spent ElevenLabs
+    # free tier does not mean a THIRD vendor signup. Select with
+    # TTS_PROVIDER=openai or TTS_PROVIDER=deepgram.
+    openai_tts_model: str = "gpt-4o-mini-tts"
+    openai_tts_voice: str = "alloy"
+    # Deepgram Aura is English-only; non-English falls through to another provider.
+    deepgram_tts_model: str = "aura-2-thalia-en"
+
 
 @lru_cache
 def get_settings() -> Settings:

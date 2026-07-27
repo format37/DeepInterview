@@ -70,6 +70,22 @@ export const vi: Localized<Messages> = {
     companyHint: "Chúng tôi tìm hiểu công ty để buổi phỏng vấn sát thực tế.",
     languageLabel: "Ngôn ngữ phỏng vấn",
     languageMixed: "Cho phép xen lẫn tiếng Anh",
+    roundsLabel: "Các vòng",
+    roundsHint:
+      "Chọn những phần của buổi phỏng vấn sẽ diễn ra. Tắt bớt để luyện riêng một vòng — ví dụ chỉ lập trình.",
+    roundsEmpty: "Hãy chọn ít nhất một vòng để luyện tập.",
+    roundsFocused:
+      "Luyện tập trung — cả buổi sẽ chỉ có vòng này, với nhiều câu hỏi trong đó.",
+    pacingLabel: "Nhịp suy nghĩ",
+    pacingHint:
+      "Người phỏng vấn chờ bao lâu sau khi bạn có vẻ đã nói xong. Câu trả lời kỹ thuật thường cần vài giây im lặng để suy nghĩ.",
+    pacingSnappy: "Nhanh",
+    pacingSnappyHint: "Trả lời ngay. Phù hợp luyện câu hỏi hành vi.",
+    pacingBalanced: "Cân bằng",
+    pacingBalancedHint:
+      "Chờ khoảng 3 giây. Mặc định phù hợp cho hầu hết buổi phỏng vấn.",
+    pacingDeep: "Sâu",
+    pacingDeepHint: "Chờ khoảng 6 giây. Phù hợp vòng kỹ thuật và lập trình.",
     personaLabel: "Người phỏng vấn",
     personaHint: "Chọn avatar sẽ điều hành buổi phỏng vấn.",
     deviceLabel: "Kiểm tra micro",

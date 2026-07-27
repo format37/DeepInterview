@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI
 from .api import coach as coach_api
 from .api import kb as kb_api
 from .api import prep as prep_api
+from .api import run as run_api
 from .api import score as score_api
 from .api import session as session_api
 from .api.auth import require_internal_secret
@@ -33,6 +34,9 @@ def create_app() -> FastAPI:
     app.include_router(score_api.router, dependencies=guarded)
     app.include_router(coach_api.router, dependencies=guarded)
     app.include_router(kb_api.router, dependencies=guarded)
+    # Code execution is gated twice: by the internal secret here, and by
+    # RUN_CODE_PROVIDER inside the route (503 when disabled, which is default).
+    app.include_router(run_api.router, dependencies=guarded)
     app.include_router(session_api.router)
     return app
 

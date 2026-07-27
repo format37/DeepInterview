@@ -272,6 +272,7 @@ async def question_planner(state: PrepState, deps: Deps) -> PrepState:
         company=state["company"],
         gap=state["gap"],
         language_mode=req.language_mode,
+        sections=list(req.sections),
     )
     # WP-10: inject any matching distilled playbook as extra planner context.
     hint = _skill_library_hint(
@@ -298,8 +299,51 @@ async def question_planner(state: PrepState, deps: Deps) -> PrepState:
         await _warn(
             state, deps, ["Could not tailor the question plan; used a generic one."]
         )
-    # Pin the language mode to the request so the live loop routes voice correctly,
-    # regardless of what the model echoed back.
-    plan = plan.model_copy(update={"language_mode": req.language_mode})
+    # Pin the language mode AND the thinking pace to the request so the live
+    # loop routes voice and paces turns correctly, regardless of what the model
+    # echoed back. This also covers the mock/no-keys path, since build_mock's
+    # plan flows through the same copy.
+    plan = plan.model_copy(
+        update={
+            "language_mode": req.language_mode,
+            "pacing_profile": req.pacing_profile,
+        }
+    )
+    plan = _restrict_sections(plan, req.sections, state, deps)
     await _mark(state, deps, "question_planner")
     return {"plan": plan}
+
+
+def _restrict_sections(
+    plan: QuestionPlan, wanted: list[str], state: PrepState, deps: Deps
+) -> QuestionPlan:
+    """Drop questions outside the requested rounds.
+
+    The prompt already asks for the right shape, but the model does not reliably
+    obey it and ``build_mock`` ignores prompts entirely, so this is the hard
+    guarantee that "coding only" means coding only.
+
+    Fails OPEN: if filtering would leave no questions at all, the full plan is
+    kept. An empty plan is an interview that ends before it starts, which is a
+    far worse outcome than an extra round.
+    """
+    requested = list(dict.fromkeys(wanted))
+    if not requested or set(requested) >= {q.section for q in plan.questions}:
+        return plan
+
+    kept = [q for q in plan.questions if q.section in requested]
+    if not kept:
+        log.warning(
+            "question_planner: no questions matched sections=%s; keeping full plan",
+            requested,
+        )
+        return plan
+
+    order = [s for s in requested if any(q.section == s for q in kept)]
+    log.info(
+        "question_planner: restricted to sections=%s (%d of %d questions)",
+        order,
+        len(kept),
+        len(plan.questions),
+    )
+    return plan.model_copy(update={"questions": kept, "sections_order": order})

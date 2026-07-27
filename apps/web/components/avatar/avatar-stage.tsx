@@ -102,8 +102,16 @@ export function AvatarStage({ persona, state, className }: AvatarStageProps) {
   // Everything that isn't `speaking` (idle / listening / thinking) shows idle.
   const showSpeakingLayer = speaking;
 
-  const idleReady = idleStatus === "ready";
-  const speakReady = speakStatus === "ready";
+  // No URL means no <video> at all. docs/AVATARS.md: "Assets are always
+  // optional: with no assets present the app renders its calm gradient stage."
+  // The opacity swap below was only ever a VISUAL fallback — a mounted <video>
+  // pointing at a missing file still fetches it, 404s, and (because Next serves
+  // a no-store HTML error page) re-fetches on every remount. Gate the mount.
+  const hasIdle = Boolean(persona.idle_url);
+  const hasSpeaking = Boolean(persona.speaking_url);
+
+  const idleReady = hasIdle && idleStatus === "ready";
+  const speakReady = hasSpeaking && speakStatus === "ready";
   // Fallback owns the stage whenever the layer we'd want to show isn't ready.
   const fallbackVisible = showSpeakingLayer ? !speakReady : !idleReady;
 
@@ -148,40 +156,45 @@ export function AvatarStage({ persona, state, className }: AvatarStageProps) {
         </div>
       </div>
 
-      {/* Idle layer — visible for idle/listening/thinking. */}
-      <video
-        className={cn(
-          "absolute inset-0 h-full w-full object-cover",
-          "transition-opacity duration-300 ease-out",
-          !showSpeakingLayer && idleReady ? "opacity-100" : "opacity-0",
-        )}
-        src={persona.idle_url}
-        poster={persona.poster_url}
-        loop
-        muted
-        playsInline
-        preload="auto"
-        autoPlay
-        onLoadedData={() => setIdleStatus("ready")}
-        onError={() => setIdleStatus("error")}
-      />
+      {/* Idle layer — visible for idle/listening/thinking. Absent entirely
+          until an avatar pack is installed. */}
+      {hasIdle ? (
+        <video
+          className={cn(
+            "absolute inset-0 h-full w-full object-cover",
+            "transition-opacity duration-300 ease-out",
+            !showSpeakingLayer && idleReady ? "opacity-100" : "opacity-0",
+          )}
+          src={persona.idle_url}
+          poster={persona.poster_url}
+          loop
+          muted
+          playsInline
+          preload="auto"
+          autoPlay
+          onLoadedData={() => setIdleStatus("ready")}
+          onError={() => setIdleStatus("error")}
+        />
+      ) : null}
 
       {/* Speaking layer — visible only for `speaking`. */}
-      <video
-        className={cn(
-          "absolute inset-0 h-full w-full object-cover",
-          "transition-opacity duration-300 ease-out",
-          showSpeakingLayer && speakReady ? "opacity-100" : "opacity-0",
-        )}
-        src={persona.speaking_url}
-        loop
-        muted
-        playsInline
-        preload="auto"
-        autoPlay
-        onLoadedData={() => setSpeakStatus("ready")}
-        onError={() => setSpeakStatus("error")}
-      />
+      {hasSpeaking ? (
+        <video
+          className={cn(
+            "absolute inset-0 h-full w-full object-cover",
+            "transition-opacity duration-300 ease-out",
+            showSpeakingLayer && speakReady ? "opacity-100" : "opacity-0",
+          )}
+          src={persona.speaking_url}
+          loop
+          muted
+          playsInline
+          preload="auto"
+          autoPlay
+          onLoadedData={() => setSpeakStatus("ready")}
+          onError={() => setSpeakStatus("error")}
+        />
+      ) : null}
 
       {/* State pill — small, mono, for at-a-glance clarity. */}
       <div className="absolute left-3 top-3 z-10">

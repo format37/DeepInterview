@@ -195,3 +195,52 @@ def report_summary_prompts(
         f"PER-COMPETENCY SCORES:\n{competency_lines}"
     )
     return system, user
+
+
+# --- coding round ------------------------------------------------------------
+
+
+def code_review_prompts(
+    snapshots: list, question_text: str = ""
+) -> tuple[str, str]:
+    """System/user prompts for the standalone `coding` competency.
+
+    Weighs the FINAL state and the TRAJECTORY, per docs/LIVE_CODING_AND_PACING.md
+    WP-A4: did it hold together, did they test it, did they fix the edge case
+    after the hint. Snapshots arrive oldest-first.
+
+    Note the module rule: the mock LLM ignores prompt content entirely, so the
+    caller pins `competency` and re-derives `level` itself — nothing structural
+    may depend on the wording here.
+    """
+    system = (
+        "You are a senior engineer scoring a candidate's live coding round. Score "
+        "0-5 on their CODING ability. Judge two things together: the FINAL state of "
+        "the code (does it work, is it clear, does it handle the edge cases) and the "
+        "TRAJECTORY across snapshots (did they start from a workable idea, test it, "
+        "and fix problems after a hint, or did they thrash). A short correct "
+        "solution reached calmly beats a long one arrived at by guessing. Cite "
+        "specific identifiers or lines as evidence. Do not reward volume. "
+        "Respond ONLY with the requested schema."
+    )
+
+    if not snapshots:
+        # Defensive: the caller must not invoke this with nothing to judge.
+        body = "(no code was written)"
+    else:
+        chunks = []
+        for i, snap in enumerate(snapshots, start=1):
+            minutes, seconds = divmod(int(max(0.0, snap.at_sec)), 60)
+            chunks.append(
+                f"--- snapshot {i}/{len(snapshots)} at {minutes:02d}:{seconds:02d} "
+                f"({snap.language}) ---\n{snap.code}"
+            )
+        body = "\n\n".join(chunks)
+
+    question_block = f"PROBLEM POSED:\n{question_text}\n\n" if question_text else ""
+    user = (
+        f"{question_block}"
+        f"EDITOR SNAPSHOTS (oldest first; the last one is what they finished with):\n"
+        f"{body}"
+    )
+    return system, user

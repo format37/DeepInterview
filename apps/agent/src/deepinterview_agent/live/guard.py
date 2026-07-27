@@ -101,7 +101,13 @@ class SessionGuard:
         """Return a human reason if a ceiling is hit, else ``None``."""
         if elapsed >= self._max_duration:
             return f"max duration {self._max_duration:.0f}s reached"
-        turns = len(self._ud.transcript)
+        # Only CONVERSATIONAL turns count against the ceiling. Code-panel
+        # snapshots are appended to the same log but are not exchanges: a
+        # candidate typing for ten minutes at a 2.5s debounce would otherwise
+        # burn the whole budget and get wrapped up mid-problem.
+        turns = sum(
+            1 for t in self._ud.transcript if t.get("kind", "speech") == "speech"
+        )
         if turns >= self._max_turns:
             return f"max turns {self._max_turns} reached"
         return None

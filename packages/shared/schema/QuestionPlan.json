@@ -121,6 +121,15 @@
         "primary",
         "mixed"
       ]
+    },
+    "pacing_profile": {
+      "default": "balanced",
+      "type": "string",
+      "enum": [
+        "snappy",
+        "balanced",
+        "deep"
+      ]
     }
   },
   "required": [

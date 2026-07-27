@@ -23,6 +23,14 @@ const PLAN_ROWS: { label: string; tag: string; strong: boolean }[] = [
   { label: "SQL window functions", tag: "warm-up", strong: false },
 ];
 
+const CODE_LINES = [
+  { text: "def two_sum(nums, target):", indent: 0 },
+  { text: "seen = {}", indent: 1 },
+  { text: "for i, n in enumerate(nums):", indent: 1 },
+  { text: "if target - n in seen:", indent: 2 },
+  { text: "return [seen[target - n], i]", indent: 3 },
+];
+
 const LOOP_STEPS = [
   { badge: "1", label: "CV + JD → gap analysis" },
   { badge: "2", label: "Study plan for weak areas" },
@@ -80,6 +88,31 @@ function PlanVisual() {
   );
 }
 
+function CodeVisual() {
+  return (
+    <div>
+      <div className="mb-2.5 flex items-center justify-between font-mono text-[11px] uppercase tracking-[0.06em] text-faint">
+        <span>CODE · PYTHON</span>
+        <span className="text-accent">shared 04:12</span>
+      </div>
+      <div className="rounded-[10px] border border-line bg-[#FCFBF9] p-3">
+        {CODE_LINES.map((line) => (
+          <div
+            key={line.text}
+            className="font-mono text-[12.5px] leading-[1.7] text-ink-soft"
+            style={{ paddingLeft: `${line.indent * 14}px` }}
+          >
+            {line.text}
+          </div>
+        ))}
+      </div>
+      <div className="mt-[18px] text-[13.5px] text-muted">
+        “Nice — that’s O(n). What happens if the same number appears twice?”
+      </div>
+    </div>
+  );
+}
+
 function LoopVisual() {
   return (
     <div className="flex flex-col gap-2.5">
@@ -124,6 +157,18 @@ export function Product() {
 
         <FeatureRow
           flip
+          eyebrow="Live coding"
+          title="Write the code. Get asked about it."
+          body="A code panel sits beside the interviewer. What you type is shared as you pause, so the questions are about your actual solution — the complexity, the edge case, the name you picked — not about code you described out loud."
+          bullets={[
+            "An editor in the room — no screen share, no setup",
+            "The interviewer reacts to what changed",
+            "Your final code and a coding score land in the report",
+          ]}
+          visual={<CodeVisual />}
+        />
+
+        <FeatureRow
           eyebrow="Personalized"
           title="Questions built from your CV, the JD & the company."
           body="No generic question bank. A planner agent researches the role and the employer, finds where your experience is thin, and shapes a difficulty curve around it."
@@ -136,6 +181,7 @@ export function Product() {
         />
 
         <FeatureRow
+          flip
           eyebrow="The loop"
           title="Practice, feedback, study — repeat."
           body="Every interview is scored per competency. Your weak areas flow straight into a document-grounded study coach with flashcards and a voice tutor — then back into the next interview."

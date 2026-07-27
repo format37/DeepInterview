@@ -46,6 +46,8 @@ class SessionRepository(Protocol):
 
     async def save_transcript(self, session_id: str, turns: list[dict]) -> None: ...
 
+    async def load_transcript(self, session_id: str) -> list[dict]: ...
+
     async def save_coach_transcript(self, session_id: str, turns: list[dict]) -> None: ...
 
     async def mark_progress(self, session_id: str, step: str) -> None: ...
@@ -124,6 +126,10 @@ class MemoryRepository:
 
     async def save_transcript(self, session_id: str, turns: list[dict]) -> None:
         self._require(session_id).transcript = list(turns)
+
+    async def load_transcript(self, session_id: str) -> list[dict]:
+        row = self._rows.get(session_id)
+        return list(row.transcript or []) if row is not None else []
 
     async def save_coach_transcript(self, session_id: str, turns: list[dict]) -> None:
         self._require(session_id).coach_transcript = list(turns)
@@ -245,6 +251,17 @@ class SupabaseRepository:
 
     async def save_transcript(self, session_id: str, turns: list[dict]) -> None:
         await self._update(session_id, {"transcript": list(turns)})
+
+    async def load_transcript(self, session_id: str) -> list[dict]:
+        def _build() -> Any:
+            return (
+                self._table().select("transcript").eq("id", session_id).limit(1).execute()
+            )
+
+        resp = await self._exec(_build)
+        rows = getattr(resp, "data", None) or []
+        turns = rows[0].get("transcript") if rows else None
+        return list(turns) if isinstance(turns, list) else []
 
     async def save_coach_transcript(self, session_id: str, turns: list[dict]) -> None:
         # Requires the coach_transcript column (migration 0004); callers treat

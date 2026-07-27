@@ -1,9 +1,11 @@
 import { notFound } from "next/navigation";
 import {
   isLiveKitConfigured,
+  isRunCodeEnabled,
   isSupabaseConfigured,
   serverEnv,
 } from "@/lib/env";
+import { codeLanguageFromJob } from "@/lib/code-language";
 import { getUser } from "@/lib/supabase/server";
 import { createInterviewToken } from "@/lib/livekit";
 import { getPersona } from "@/lib/personas";
@@ -79,15 +81,21 @@ export default async function InterviewPage({
   }
 
   const persona = getPersona(personaId);
+  const runEnabled = isRunCodeEnabled();
 
   // Mint a token only when LiveKit is configured; otherwise preview mode.
   let token: string | null = null;
   let url: string | null = null;
+  // Default the code panel to the language the JD actually asks for. Loaded
+  // even in preview mode (where it is the only reason to fetch) so the offline
+  // path picks a sensible language too; a failed load just falls back.
+  let session = await loadSession(id);
+  const codeLanguage = codeLanguageFromJob(session?.context?.job);
+
   if (isLiveKitConfigured()) {
     // The session id IS the capability: verify it exists with the agent before
     // minting, and pin the LiveKit room to exactly the verified session id —
     // never a client-supplied room name.
-    const session = await loadSession(id);
     if (!session || session.session_id !== id) notFound();
 
     // Only mint a publish-capable token for a session that is still joinable.
@@ -96,7 +104,14 @@ export default async function InterviewPage({
     const JOINABLE = new Set(["prep", "ready"]);
     if (!JOINABLE.has(session.status)) {
       return (
-        <LiveRoom sessionId={id} persona={persona} token={null} url={null} />
+        <LiveRoom
+          sessionId={id}
+          persona={persona}
+          token={null}
+          url={null}
+          codeLanguage={codeLanguage}
+          runEnabled={runEnabled}
+        />
       );
     }
 
@@ -111,5 +126,14 @@ export default async function InterviewPage({
     url = minted.url;
   }
 
-  return <LiveRoom sessionId={id} persona={persona} token={token} url={url} />;
+  return (
+    <LiveRoom
+      sessionId={id}
+      persona={persona}
+      token={token}
+      url={url}
+      codeLanguage={codeLanguage}
+      runEnabled={runEnabled}
+    />
+  );
 }

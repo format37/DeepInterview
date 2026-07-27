@@ -10,6 +10,7 @@ import * as P from "./primitives";
 import * as Q from "./question";
 import * as R from "./room";
 import * as S from "./score";
+import * as T from "./transcript";
 import * as Coach from "./coach";
 
 export const SCHEMAS: Record<string, ZodType> = {
@@ -25,6 +26,8 @@ export const SCHEMAS: Record<string, ZodType> = {
   LanguageMode: P.LanguageModeSchema,
   QuestionPlan: Q.QuestionPlanSchema,
   AnswerRecord: A.AnswerRecordSchema,
+  SessionTurn: T.SessionTurnSchema,
+  CodeSnapshot: T.CodeSnapshotSchema,
   CompetencyScore: S.CompetencyScoreSchema,
   LanguageReport: S.LanguageReportSchema,
   ModelAnswer: S.ModelAnswerSchema,
