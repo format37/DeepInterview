@@ -1,0 +1,94 @@
+# Self-hosted LiveKit for local development.
+#
+# Upstream DeepInterview assumes LiveKit Cloud — there is no livekit-server
+# service, Dockerfile, or docs anywhere in the repo. This file adds one, so the
+# live voice interview runs entirely on this machine with no LiveKit account.
+#
+# Compose loads docker-compose.override.yml automatically, so no -f flag is
+# needed. The livekit service sits behind the same `live` profile as the voice
+# worker, so a bare `docker compose up` is unaffected:
+#
+#   docker compose up                 -> web + agent-api + lightrag  (no voice)
+#   docker compose --profile live up  -> the above + livekit + agent-worker
+#
+# Why the livekit server is on the BRIDGE network, not host networking —
+# It was on `network_mode: host` originally, on the theory that the browser
+# needs "real" host addresses to reach. That backfired badly on THIS host:
+# host networking exposes all 34 IPv4 interfaces (one gateway per docker network
+# from every other project), livekit enumerates every one, and it offered the
+# browser 1006 ICE candidates. Roughly 30 of those addresses are unreachable
+# dead ends on isolated bridges, so Firefox exhausted itself on candidate pairs
+# and failed with "could not establish pc connection" — intermittently, since
+# whether it found the good pair first was luck.
+#
+# On the bridge the container has exactly ONE interface, so it advertises ONE
+# candidate (10.89.7.x). The browser reaches it directly: docker bridge subnets
+# are routable from the host on Linux. Ports are published on loopback too, so
+# signalling works via localhost and nothing is exposed to the LAN.
+#
+# Why the worker gets a different LIVEKIT_URL than the root .env —
+# LIVEKIT_URL is read independently by two processes. The web app passes its
+# value to the BROWSER (apps/web/lib/env.ts:27, handed over in the minted
+# token), so the root .env must hold the browser-reachable ws://localhost:7880.
+# The worker (apps/agent .../worker.py:654, as ws_url) is a sibling container,
+# so it uses compose service DNS. Hence the per-service override below.
+
+# This host's Docker daemon has exhausted BOTH default address pools — all
+# fifteen 172.17-172.31 /16s and all sixteen 192.168.x /20s are allocated to
+# other projects — so creating a network the normal way fails with
+# "all predefined address pools have been fully subnetted".
+#
+# Pinning an explicit subnet bypasses the pool allocator entirely, which avoids
+# both `docker network prune` (would delete 24 other projects' networks, and
+# any declared `external: true` elsewhere would then fail to start) and editing
+# /etc/docker/daemon.json (needs a daemon restart). 10.0.0.0/8 is completely
+# unused on this host; 10.89.7.0/24 gives 254 addresses, far more than the 4
+# containers here need.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.89.7.0/24
+
+services:
+  agent-api:
+    # The ONLY durable storage in this stack. Without it every session lives in
+    # the agent process's memory and any restart destroys the whole practice
+    # history — which is exactly what happened to the first four runs here.
+    volumes:
+      - ./sessions:/data/sessions
+    environment:
+      - SESSION_ARCHIVE_DIR=/data/sessions
+
+  livekit:
+    image: livekit/livekit-server:latest
+    profiles:
+      - live
+    # --dev uses the well-known placeholder credentials devkey / secret, which
+    # are what .env holds. These are PUBLIC, PUBLISHED-BY-UPSTREAM values, safe
+    # only because every port below is bound to loopback on a local dev box. Do
+    # not reuse this file on a machine reachable from the internet without
+    # replacing them with real generated keys.
+    command: --dev --bind 0.0.0.0
+    ports:
+      # Signalling — what the browser connects to as ws://localhost:7880.
+      - "127.0.0.1:7880:7880"
+      # RTC. Dev mode uses a SINGLE udp port (7882), not a range, which is what
+      # makes publishing practical at all.
+      - "127.0.0.1:7881:7881"
+      - "127.0.0.1:7882:7882/udp"
+    restart: unless-stopped
+
+  agent-worker:
+    environment:
+      # Overrides the root .env value, whose "localhost" would be this container
+      # itself. Sibling container on the same compose network -> service DNS.
+      - LIVEKIT_URL=ws://livekit:7880
+      # Compose MERGES environment maps across files (override wins per key), so
+      # the base file's values below survive on their own. Re-declared anyway to
+      # keep the worker's service-URL wiring readable in one place.
+      - AGENT_API_URL=http://agent-api:8000
+      - LIGHTRAG_URL=http://lightrag:9621
+    depends_on:
+      livekit:
+        condition: service_started
